@@ -9,9 +9,19 @@ import {
   type ScheduleDayAssignment,
   type ScheduleWorkerAssignment,
 } from "@/lib/erp/schedule";
-import { calendarSegmentGroup, type CalendarSegmentGroup } from "@/lib/erp/projectSegments";
-import { TURNOVER_SCOPE_OPTIONS, turnoverScopeDisplayLabel } from "@/lib/erp/turnoverScope";
-import { SOVMultiCombobox, SOVPriceSummary, type SOVItemOption } from "@/app/erp/components/SOVCombobox";
+import {
+  calendarSegmentGroup,
+  type CalendarSegmentGroup,
+} from "@/lib/erp/projectSegments";
+import {
+  TURNOVER_SCOPE_OPTIONS,
+  turnoverScopeDisplayLabel,
+} from "@/lib/erp/turnoverScope";
+import {
+  SOVMultiCombobox,
+  SOVPriceSummary,
+  type SOVItemOption,
+} from "@/app/erp/components/SOVCombobox";
 import { useInsuranceCheck } from "@/app/erp/components/useInsuranceCheck";
 import { SearchableSelect } from "@/app/erp/components/SearchableSelect";
 import { centsToDollars } from "@/lib/erp/money";
@@ -31,7 +41,7 @@ function scopeSplitOptions(
   group: CalendarSegmentGroup | null,
   project: ProjectOption | null,
   sovPicks: string[],
-  scopePicks: string[]
+  scopePicks: string[],
 ): { id: string; label: string }[] {
   if (group === "POST_CONSTRUCTION" && project) {
     return sovPicks
@@ -40,7 +50,10 @@ function scopeSplitOptions(
       .map((s) => ({ id: s.id, label: s.description }));
   }
   if (group === "JANITORIAL_TURNOVER_REQUESTS") {
-    return scopePicks.map((v) => ({ id: v, label: turnoverScopeDisplayLabel(v, project?.otherScopeDescription) }));
+    return scopePicks.map((v) => ({
+      id: v,
+      label: turnoverScopeDisplayLabel(v, project?.otherScopeDescription),
+    }));
   }
   return [];
 }
@@ -58,14 +71,22 @@ type ProjectOption = {
 /** A flattened change order, for the "Change order" target mode's search —
  * carries its parent project's title too since two COs on different jobs
  * can share a title (e.g. "Change order 1"). */
-type ChangeOrderOption = { id: string; title: string; projectId: string; projectTitle: string };
+type ChangeOrderOption = {
+  id: string;
+  title: string;
+  projectId: string;
+  projectTitle: string;
+};
 /** pickable false: shown by name where already assigned, but not offered in pickers. */
 type Person = { id: string; displayName: string; pickable?: boolean };
 /** Employees/contractors specifically — unlike a supervisor/PM (always an
  * ErpUser, always has an email), a crew member's email is optional, and
  * that's the one thing that gates whether they get a schedule invite at
  * all. Null surfaces a "no email on file" note wherever they're picked. */
-type WorkerPerson = Person & { email: string | null; insuranceWarning?: string | null };
+type WorkerPerson = Person & {
+  email: string | null;
+  insuranceWarning?: string | null;
+};
 
 /**
  * Closed-by-default section for everything in this modal that isn't the
@@ -96,7 +117,9 @@ function CollapsibleField({
       >
         <span>{label}</span>
         <span className="flex items-center gap-1.5 text-gray-400">
-          {!open && summary ? <span className="truncate">{summary}</span> : null}
+          {!open && summary ? (
+            <span className="truncate">{summary}</span>
+          ) : null}
           <span className="shrink-0">{open ? "Hide" : "Show"}</span>
         </span>
       </button>
@@ -150,6 +173,7 @@ export function DayAssignmentModal({
   /** Prefills the day's comment and staff note, e.g. a restored day's old notes. */
   initialComment?: string;
   initialInternalNote?: string;
+  initialExternalNote?: string;
   onClose: () => void;
   onCreated: (assignment: ScheduleDayAssignment) => void;
   /** Fired instead of onCreated when a repeat/range is active, one row per generated day. */
@@ -171,14 +195,20 @@ export function DayAssignmentModal({
   // full-featured flow: SOV/scope pickers, repeat/duplicate, project-level
   // series) or a change order directly (supervisor/PM/time/comment + crew
   // only, no repeat yet, see ChangeOrderDayAssignment).
-  const [targetMode, setTargetMode] = useState<"project" | "co">(initialChangeOrderId ? "co" : "project");
+  const [targetMode, setTargetMode] = useState<"project" | "co">(
+    initialChangeOrderId ? "co" : "project",
+  );
 
   const [projectId, setProjectId] = useState(initialProjectId ?? "");
   const [projectQuery, setProjectQuery] = useState(
-    () => projects.find((p) => p.id === initialProjectId)?.jobTitle ?? ""
+    () => projects.find((p) => p.id === initialProjectId)?.jobTitle ?? "",
   );
   const [coId, setCoId] = useState(initialChangeOrderId ?? "");
-  const [coQuery, setCoQuery] = useState(() => changeOrderOptions.find((co) => co.id === initialChangeOrderId)?.title ?? "");
+  const [coQuery, setCoQuery] = useState(
+    () =>
+      changeOrderOptions.find((co) => co.id === initialChangeOrderId)?.title ??
+      "",
+  );
   const [supervisorUserId, setSupervisorUserId] = useState("");
   // Rare case: only the PM is on site that day, no supervisor. At least one
   // of supervisorUserId/projectManagerUserId is required to submit.
@@ -198,8 +228,10 @@ export function DayAssignmentModal({
   const [coPicks, setCoPicks] = useState<string[]>([]);
   // Free-text note, mainly for when there are no SOV items yet to pick from.
   const [comment, setComment] = useState(initialComment ?? "");
+  const [dayNote, setDayNote] = useState(initialComment ?? "");
   // Staff-only note, never sent in invites.
   const [internalNote, setInternalNote] = useState(initialInternalNote ?? "");
+  const [externalNote, setExternalNote] = useState(initialExternalNote ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [deletingSeriesId, setDeletingSeriesId] = useState<string | null>(null);
@@ -207,7 +239,9 @@ export function DayAssignmentModal({
   // Workers scheduled: either an Employee or a Contractor, picked via the
   // toggle below. Kept as separate id/query state per type so switching the
   // toggle doesn't lose whichever search was in progress on the other one.
-  const [workerType, setWorkerType] = useState<"employee" | "contractor">("employee");
+  const [workerType, setWorkerType] = useState<"employee" | "contractor">(
+    "employee",
+  );
   const [employeeId, setEmployeeId] = useState("");
   const [employeeQuery, setEmployeeQuery] = useState("");
   const [contractorId, setContractorId] = useState("");
@@ -215,8 +249,17 @@ export function DayAssignmentModal({
   // Worker and contractor matches float over the panel so its edge can't cut them off (one shows at a time).
   const workerSearchRef = useRef<HTMLInputElement>(null);
   const workerMatchesRef = useRef<HTMLDivElement>(null);
-  const workerMatchesOpen = workerType === "employee" ? !!employeeQuery && !employeeId : !!contractorQuery && !contractorId;
-  const workerMatchesStyle = useFloatingMenu(workerMatchesOpen, workerSearchRef, workerMatchesRef, (workerType === "employee" ? employeeQuery : contractorQuery).length, 0);
+  const workerMatchesOpen =
+    workerType === "employee"
+      ? !!employeeQuery && !employeeId
+      : !!contractorQuery && !contractorId;
+  const workerMatchesStyle = useFloatingMenu(
+    workerMatchesOpen,
+    workerSearchRef,
+    workerMatchesRef,
+    (workerType === "employee" ? employeeQuery : contractorQuery).length,
+    0,
+  );
   // Which scope the next worker covers, when the project's day has more
   // than one (see scopeSplitOptions) — required in that case, ignored
   // otherwise (everyone's on the day's one-and-only scope by default).
@@ -227,7 +270,9 @@ export function DayAssignmentModal({
   // warning shown before the request fires, not a hard block.
   const [workerWarning, setWorkerWarning] = useState<string | null>(null);
   const [deletingWorkerId, setDeletingWorkerId] = useState<string | null>(null);
-  const [reassigningWorkerId, setReassigningWorkerId] = useState<string | null>(null);
+  const [reassigningWorkerId, setReassigningWorkerId] = useState<string | null>(
+    null,
+  );
 
   // Duplicates this same day's assignment onto whichever other days get
   // picked on the mini calendar below — not necessarily consecutive or a
@@ -254,12 +299,16 @@ export function DayAssignmentModal({
   // "Brightview" finds every open CO on that job even if their titles don't
   // mention it.
   const filteredCos = coQuery.trim()
-    ? changeOrderOptions.filter((co) => matchesSearchQuery(`${co.title} ${co.projectTitle}`, coQuery))
+    ? changeOrderOptions.filter((co) =>
+        matchesSearchQuery(`${co.title} ${co.projectTitle}`, coQuery),
+      )
     : changeOrderOptions;
   const selectedCo = changeOrderOptions.find((co) => co.id === coId) ?? null;
 
   const selectedProject = projects.find((p) => p.id === projectId) ?? null;
-  const selectedGroup = selectedProject ? calendarSegmentGroup(selectedProject.segment) : null;
+  const selectedGroup = selectedProject
+    ? calendarSegmentGroup(selectedProject.segment)
+    : null;
   // Restrict to what was actually contracted for this unit (e.g. only
   // "Clean"/"Paint" if that's all it has), then drop anything already
   // marked complete, a finished item can't go back on the calendar. Falls
@@ -267,16 +316,29 @@ export function DayAssignmentModal({
   // restrict against.
   const availableScopeOptions = (
     selectedProject?.contractedScopeItems
-      ? TURNOVER_SCOPE_OPTIONS.filter((opt) => selectedProject.contractedScopeItems!.includes(opt.value))
+      ? TURNOVER_SCOPE_OPTIONS.filter((opt) =>
+          selectedProject.contractedScopeItems!.includes(opt.value),
+        )
       : TURNOVER_SCOPE_OPTIONS
   )
     .filter((opt) => !selectedProject?.completedScopeItems.includes(opt.value))
-    .map((opt) => ({ ...opt, label: turnoverScopeDisplayLabel(opt.value, selectedProject?.otherScopeDescription) }));
+    .map((opt) => ({
+      ...opt,
+      label: turnoverScopeDisplayLabel(
+        opt.value,
+        selectedProject?.otherScopeDescription,
+      ),
+    }));
 
   // What a single crew member being added to the *selected* project could
   // be split onto — only meaningful once 2+ things are picked in Task
   // details, see scopeSplitOptions.
-  const splitOptions = scopeSplitOptions(selectedGroup, selectedProject, sovPicks, scopePicks);
+  const splitOptions = scopeSplitOptions(
+    selectedGroup,
+    selectedProject,
+    sovPicks,
+    scopePicks,
+  );
 
   // Prices of the picked SOV lines, so a sub can be quoted right here.
   // Empty for roles that can't see financials (price comes through null).
@@ -290,19 +352,27 @@ export function DayAssignmentModal({
     ? employees.filter((e) => matchesSearchQuery(e.displayName, employeeQuery))
     : employees;
   const filteredContractors = contractorQuery.trim()
-    ? contractors.filter((c) => matchesSearchQuery(c.displayName, contractorQuery))
+    ? contractors.filter((c) =>
+        matchesSearchQuery(c.displayName, contractorQuery),
+      )
     : contractors;
 
-  const allDateKeys = pickedKeys.size > 0 ? [...new Set([dateKey, ...pickedKeys])].sort() : null;
+  const allDateKeys =
+    pickedKeys.size > 0 ? [...new Set([dateKey, ...pickedKeys])].sort() : null;
   const confirmHoliday = useConfirm();
   const { holidayOn } = useHolidays();
   // The day the modal opened on was already confirmed on the calendar; extra
   // days picked here ask before anything lands on a company holiday.
   async function okForExtraHolidays(): Promise<boolean> {
-    const holidays = [...pickedKeys].filter((k) => k !== dateKey && holidayOn(k)).sort();
+    const holidays = [...pickedKeys]
+      .filter((k) => k !== dateKey && holidayOn(k))
+      .sort();
     if (holidays.length === 0) return true;
     return confirmHoliday({
-      title: holidays.length === 1 ? `${holidays[0]} is ${holidayOn(holidays[0])}` : `${holidays.length} of the days are company holidays`,
+      title:
+        holidays.length === 1
+          ? `${holidays[0]} is ${holidayOn(holidays[0])}`
+          : `${holidays.length} of the days are company holidays`,
       message: `${holidays.map((k) => `${k}: ${holidayOn(k)}`).join(", ")}. Nobody should be working then. Schedule ${holidays.length === 1 ? "it" : "them"} anyway?`,
       confirmLabel: "Schedule anyway",
       danger: false,
@@ -316,12 +386,14 @@ export function DayAssignmentModal({
   // post-construction (e.g. a turnover-request project like stairwell
   // painting that got SOV lines added by hand).
   const showSovPicker =
-    selectedGroup === "POST_CONSTRUCTION" || (selectedProject?.sovItems.length ?? 0) > 0;
+    selectedGroup === "POST_CONSTRUCTION" ||
+    (selectedProject?.sovItems.length ?? 0) > 0;
   const showTaskDetails =
     targetMode === "project" &&
     !!selectedProject &&
     (showSovPicker ||
-      (selectedGroup === "JANITORIAL_TURNOVER_REQUESTS" && availableScopeOptions.length > 0) ||
+      (selectedGroup === "JANITORIAL_TURNOVER_REQUESTS" &&
+        availableScopeOptions.length > 0) ||
       selectedProject.changeOrders.length > 0);
 
   const taskDetailsSummary = !selectedProject
@@ -334,19 +406,32 @@ export function DayAssignmentModal({
               pickedSovPrices.length > 0
                 ? ` (${centsToDollars(pickedSovPrices.reduce((sum, s) => sum + (s.scheduledValueCents ?? 0), 0))})`
                 : "";
-            parts.push(`${sovPicks.length} SOV item${sovPicks.length === 1 ? "" : "s"} picked${priced}`);
-          }
-          else if (comment.trim()) parts.push("note added");
+            parts.push(
+              `${sovPicks.length} SOV item${sovPicks.length === 1 ? "" : "s"} picked${priced}`,
+            );
+          } else if (comment.trim()) parts.push("note added");
         }
-        if (selectedGroup === "JANITORIAL_TURNOVER_REQUESTS" && scopePicks.length > 0) {
-          parts.push(`${scopePicks.length} task${scopePicks.length === 1 ? "" : "s"} picked`);
+        if (
+          selectedGroup === "JANITORIAL_TURNOVER_REQUESTS" &&
+          scopePicks.length > 0
+        ) {
+          parts.push(
+            `${scopePicks.length} task${scopePicks.length === 1 ? "" : "s"} picked`,
+          );
         }
-        if (coPicks.length > 0) parts.push(`${coPicks.length} change order${coPicks.length === 1 ? "" : "s"} tagged`);
+        if (coPicks.length > 0)
+          parts.push(
+            `${coPicks.length} change order${coPicks.length === 1 ? "" : "s"} tagged`,
+          );
         return parts.length > 0 ? parts.join(", ") : "not set yet";
       })();
 
-  const crewCount = targetMode === "co" ? existingCoWorkers.length : existingWorkers.length;
-  const crewSummary = crewCount > 0 ? `${crewCount} worker${crewCount === 1 ? "" : "s"} scheduled` : "none yet";
+  const crewCount =
+    targetMode === "co" ? existingCoWorkers.length : existingWorkers.length;
+  const crewSummary =
+    crewCount > 0
+      ? `${crewCount} worker${crewCount === 1 ? "" : "s"} scheduled`
+      : "none yet";
 
   function toggleDuplicateDay(k: string) {
     if (k === dateKey) return; // the anchor day is always included, not toggleable
@@ -370,7 +455,9 @@ export function DayAssignmentModal({
     // of them still puts the project on the calendar for this day, just
     // flagged with a "no supervisor assigned" warning until one's added.
     if ((startTime && !endTime) || (endTime && !startTime)) {
-      setError("Set both a start and end time, or leave both blank for an all-day event");
+      setError(
+        "Set both a start and end time, or leave both blank for an all-day event",
+      );
       return;
     }
     if (startTime && endTime && endTime <= startTime) {
@@ -396,14 +483,21 @@ export function DayAssignmentModal({
           scopeItems: scopePicks.length > 0 ? scopePicks : undefined,
           changeOrderIds: coPicks.length > 0 ? coPicks : undefined,
           comment: comment.trim() || undefined,
+          dayNote: dayNote.trim() || undefined,
           internalNote: internalNote.trim() || undefined,
+          externalNote: externalNote.trim() || undefined,
           ...(usingSeries ? { dates: allDateKeys } : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         id?: string;
         seriesId?: string;
-        assignments?: { id: string; requesterName?: string | null; requesterEmail?: string | null; nextDayUpcharge?: boolean }[];
+        assignments?: {
+          id: string;
+          requesterName?: string | null;
+          requesterEmail?: string | null;
+          nextDayUpcharge?: boolean;
+        }[];
         requesterName?: string | null;
         requesterEmail?: string | null;
         nextDayUpcharge?: boolean;
@@ -427,11 +521,13 @@ export function DayAssignmentModal({
             scopeItems: scopePicks,
             changeOrderIds: coPicks,
             comment: comment.trim() || null,
+            dayNote: dayNote.trim() || null,
             internalNote: internalNote.trim() || null,
+            externalNote: externalNote.trim() || null,
             requesterName: a.requesterName ?? null,
             requesterEmail: a.requesterEmail ?? null,
             nextDayUpcharge: a.nextDayUpcharge ?? false,
-          }))
+          })),
         );
       } else if (data.id) {
         onCreated({
@@ -448,7 +544,9 @@ export function DayAssignmentModal({
           scopeItems: scopePicks,
           changeOrderIds: coPicks,
           comment: comment.trim() || null,
+          dayNote: dayNote.trim() || null,
           internalNote: internalNote.trim() || null,
+          externalNote: externalNote.trim() || null,
           requesterName: data.requesterName ?? null,
           requesterEmail: data.requesterEmail ?? null,
           nextDayUpcharge: data.nextDayUpcharge ?? false,
@@ -485,7 +583,9 @@ export function DayAssignmentModal({
     }
     if (!(await okForExtraHolidays())) return;
     if ((startTime && !endTime) || (endTime && !startTime)) {
-      setError("Set both a start and end time, or leave both blank for an all-day event");
+      setError(
+        "Set both a start and end time, or leave both blank for an all-day event",
+      );
       return;
     }
     if (startTime && endTime && endTime <= startTime) {
@@ -507,11 +607,17 @@ export function DayAssignmentModal({
           startTime: startTime || undefined,
           endTime: endTime || undefined,
           comment: comment.trim() || undefined,
+          dayNote: dayNote.trim() || undefined,
           internalNote: internalNote.trim() || undefined,
+          externalNote: externalNote.trim() || undefined,
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
-      if (!res.ok || !data.id) throw new Error(data.error || "Failed to assign");
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.id)
+        throw new Error(data.error || "Failed to assign");
       onCoCreated({
         id: data.id,
         changeOrderId: coId,
@@ -522,7 +628,9 @@ export function DayAssignmentModal({
         startTime: startTime || null,
         endTime: endTime || null,
         comment: comment.trim() || null,
+        dayNote: dayNote.trim() || null,
         internalNote: internalNote.trim() || null,
+        externalNote: externalNote.trim() || null,
       });
       setCoId("");
       setCoQuery("");
@@ -543,7 +651,9 @@ export function DayAssignmentModal({
   async function handleDeleteSeries(seriesId: string) {
     setDeletingSeriesId(seriesId);
     try {
-      const res = await fetch(`/api/erp/schedule/series/${seriesId}`, { method: "DELETE" });
+      const res = await fetch(`/api/erp/schedule/series/${seriesId}`, {
+        method: "DELETE",
+      });
       if (!res.ok) throw new Error("Failed to remove");
       onSeriesDeleted(seriesId);
       if (activeSeriesId === seriesId) setActiveSeriesId(null);
@@ -558,10 +668,13 @@ export function DayAssignmentModal({
     setWorkerError("");
     const workerId = workerType === "employee" ? employeeId : contractorId;
     if (!workerId) {
-      setWorkerError(workerType === "employee" ? "Pick a worker" : "Pick a contractor");
+      setWorkerError(
+        workerType === "employee" ? "Pick a worker" : "Pick a contractor",
+      );
       return;
     }
-    if (workerType === "contractor" && !(await checkInsurance(workerId))) return;
+    if (workerType === "contractor" && !(await checkInsurance(workerId)))
+      return;
 
     if (targetMode === "co") {
       if (!coId) {
@@ -581,8 +694,12 @@ export function DayAssignmentModal({
             date: dateKey,
           }),
         });
-        const data = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
-        if (!res.ok || !data.id) throw new Error(data.error || "Failed to assign worker");
+        const data = (await res.json().catch(() => ({}))) as {
+          id?: string;
+          error?: string;
+        };
+        if (!res.ok || !data.id)
+          throw new Error(data.error || "Failed to assign worker");
         onCoWorkerCreated({
           id: data.id,
           changeOrderId: coId,
@@ -595,7 +712,9 @@ export function DayAssignmentModal({
         setContractorId("");
         setContractorQuery("");
       } catch (err) {
-        setWorkerError(err instanceof Error ? err.message : "Failed to assign worker");
+        setWorkerError(
+          err instanceof Error ? err.message : "Failed to assign worker",
+        );
       } finally {
         setAddingWorker(false);
       }
@@ -616,18 +735,28 @@ export function DayAssignmentModal({
     }
     const soleOption = splitOptions.length === 1 ? splitOptions[0]!.id : null;
     const scopePick = splitOptions.length > 1 ? workerScopePick : soleOption;
-    const assignedSovItemId = selectedGroup === "POST_CONSTRUCTION" ? scopePick : null;
-    const assignedScopeItem = selectedGroup === "JANITORIAL_TURNOVER_REQUESTS" ? scopePick : null;
+    const assignedSovItemId =
+      selectedGroup === "POST_CONSTRUCTION" ? scopePick : null;
+    const assignedScopeItem =
+      selectedGroup === "JANITORIAL_TURNOVER_REQUESTS" ? scopePick : null;
     if (!force) {
       const conflicts = existingWorkers.filter((w) => {
         if (w.projectId === projectId) return false;
-        return workerType === "employee" ? w.employeeId === workerId : w.contractorId === workerId;
+        return workerType === "employee"
+          ? w.employeeId === workerId
+          : w.contractorId === workerId;
       });
       if (conflicts.length > 0) {
         const names = conflicts
-          .map((c) => projects.find((p) => p.id === c.projectId)?.jobTitle ?? "another project")
+          .map(
+            (c) =>
+              projects.find((p) => p.id === c.projectId)?.jobTitle ??
+              "another project",
+          )
           .join(", ");
-        setWorkerWarning(`Already scheduled on ${names} this day - add anyway?`);
+        setWorkerWarning(
+          `Already scheduled on ${names} this day - add anyway?`,
+        );
         return;
       }
     }
@@ -671,7 +800,7 @@ export function DayAssignmentModal({
             seriesId: data.seriesId!,
             assignedSovItemId,
             assignedScopeItem,
-          }))
+          })),
         );
       } else if (data.id) {
         onWorkerCreated({
@@ -691,7 +820,9 @@ export function DayAssignmentModal({
       setContractorQuery("");
       setWorkerScopePick("");
     } catch (err) {
-      setWorkerError(err instanceof Error ? err.message : "Failed to assign worker");
+      setWorkerError(
+        err instanceof Error ? err.message : "Failed to assign worker",
+      );
     } finally {
       setAddingWorker(false);
     }
@@ -701,22 +832,34 @@ export function DayAssignmentModal({
   // next to their name in the crew list — e.g. the day's scope was split
   // after the crew was already added. Only offered for workers on the
   // currently selected project, see the crew list render below.
-  async function handleReassignWorker(w: ScheduleWorkerAssignment, group: CalendarSegmentGroup | null, scopeId: string | null) {
+  async function handleReassignWorker(
+    w: ScheduleWorkerAssignment,
+    group: CalendarSegmentGroup | null,
+    scopeId: string | null,
+  ) {
     setReassigningWorkerId(w.id);
     try {
       const res = await fetch(`/api/erp/schedule/worker-assignments/${w.id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          ...(group === "POST_CONSTRUCTION" ? { assignedSovItemId: scopeId } : {}),
-          ...(group === "JANITORIAL_TURNOVER_REQUESTS" ? { assignedScopeItem: scopeId } : {}),
+          ...(group === "POST_CONSTRUCTION"
+            ? { assignedSovItemId: scopeId }
+            : {}),
+          ...(group === "JANITORIAL_TURNOVER_REQUESTS"
+            ? { assignedScopeItem: scopeId }
+            : {}),
         }),
       });
       if (!res.ok) throw new Error("Failed to reassign");
       onWorkerUpdated({
         ...w,
-        assignedSovItemId: group === "POST_CONSTRUCTION" ? scopeId : w.assignedSovItemId,
-        assignedScopeItem: group === "JANITORIAL_TURNOVER_REQUESTS" ? scopeId : w.assignedScopeItem,
+        assignedSovItemId:
+          group === "POST_CONSTRUCTION" ? scopeId : w.assignedSovItemId,
+        assignedScopeItem:
+          group === "JANITORIAL_TURNOVER_REQUESTS"
+            ? scopeId
+            : w.assignedScopeItem,
       });
     } catch {
       // leave it in place; user can retry
@@ -728,7 +871,9 @@ export function DayAssignmentModal({
   async function handleDeleteWorker(id: string) {
     setDeletingWorkerId(id);
     try {
-      const res = await fetch(`/api/erp/schedule/worker-assignments/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/erp/schedule/worker-assignments/${id}`, {
+        method: "DELETE",
+      });
       if (!res.ok) throw new Error("Failed to remove");
       onWorkerDeleted(id);
     } catch {
@@ -741,7 +886,9 @@ export function DayAssignmentModal({
   async function handleDeleteCoWorker(id: string) {
     setDeletingWorkerId(id);
     try {
-      const res = await fetch(`/api/erp/schedule/co-worker-assignments/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/erp/schedule/co-worker-assignments/${id}`, {
+        method: "DELETE",
+      });
       if (!res.ok) throw new Error("Failed to remove");
       onCoWorkerDeleted(id);
     } catch {
@@ -752,640 +899,839 @@ export function DayAssignmentModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      onClick={onClose}
+    >
       <div
         className="flex max-h-[85vh] w-full max-w-md flex-col rounded-lg border border-gray-200 bg-white"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="shrink-0 border-b border-gray-100 p-6 pb-4">
-          <h2 className="text-lg font-semibold text-gray-900">Assign to this day</h2>
-          <p className="mt-1 text-sm text-gray-500">{dayCellLabelWithYear(dateKey)}</p>
+          <h2 className="text-lg font-semibold text-gray-900">
+            Assign to this day
+          </h2>
+          <p className="mt-1 text-sm text-gray-500">
+            {dayCellLabelWithYear(dateKey)}
+          </p>
         </div>
         <div className="min-h-0 overflow-y-auto p-6 pt-4">
-        <div className="flex gap-1 rounded border border-gray-200 bg-gray-50 p-1">
-          <button
-            type="button"
-            onClick={() => {
-              setTargetMode("project");
-              setError("");
-              setSupervisorUserId("");
-              setProjectManagerUserId("");
-              setSupervisorContractorId("");
-              setStartTime("");
-              setEndTime("");
-              setComment("");
-              setInternalNote("");
-            }}
-            className={`flex-1 rounded px-2 py-1 text-xs font-medium ${
-              targetMode === "project" ? "bg-white text-pink-600 shadow-sm" : "text-gray-500 hover:text-gray-700"
-            }`}
-          >
-            Project
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTargetMode("co");
-              setError("");
-              setProjectId("");
-              setProjectQuery("");
-              setSovPicks([]);
-              setScopePicks([]);
-              setCoPicks([]);
-              setWorkerScopePick("");
-              setSupervisorUserId("");
-              setProjectManagerUserId("");
-              setSupervisorContractorId("");
-              setStartTime("");
-              setEndTime("");
-              setComment("");
-              setInternalNote("");
-            }}
-            className={`flex-1 rounded px-2 py-1 text-xs font-medium ${
-              targetMode === "co" ? "bg-white text-pink-600 shadow-sm" : "text-gray-500 hover:text-gray-700"
-            }`}
-          >
-            Change order
-          </button>
-        </div>
-        <form onSubmit={targetMode === "co" ? handleAssignCo : handleAssign} className="mt-3 space-y-3">
-          {targetMode === "co" ? (
-            <div>
-              <label className="block text-xs font-medium text-gray-600">Change order</label>
-              <input
-                type="text"
-                value={coId ? `${selectedCo?.title ?? ""} (${selectedCo?.projectTitle ?? ""})` : coQuery}
-                onChange={(e) => {
-                  setCoQuery(e.target.value);
-                  setCoId("");
-                }}
-                placeholder="Search change orders..."
-                className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
-              />
-              {coQuery && !coId ? (
-                <div className="mt-1 max-h-40 overflow-auto rounded border border-gray-200 bg-white shadow-sm">
-                  {filteredCos.slice(0, 8).map((co) => (
-                    <button
-                      key={co.id}
-                      type="button"
-                      onClick={() => {
-                        setCoId(co.id);
-                        setCoQuery(co.title);
-                        setComment("");
-                        setInternalNote("");
-                      }}
-                      className="block w-full truncate px-2 py-1.5 text-left text-xs text-gray-700 hover:bg-pink-50"
-                      title={`${co.title} - ${co.projectTitle}`}
-                    >
-                      <span className="font-medium">{co.title}</span>
-                      <span className="text-gray-400"> - {co.projectTitle}</span>
-                    </button>
-                  ))}
-                  {filteredCos.length === 0 ? (
-                    <div className="px-2 py-1.5 text-xs text-gray-400">No matching change orders</div>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : (
-          <div>
-            <label className="block text-xs font-medium text-gray-600">Project</label>
-            <input
-              type="text"
-              value={projectId ? projects.find((p) => p.id === projectId)?.jobTitle ?? "" : projectQuery}
-              onChange={(e) => {
-                setProjectQuery(e.target.value);
+          <div className="flex gap-1 rounded border border-gray-200 bg-gray-50 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setTargetMode("project");
+                setError("");
+                setSupervisorUserId("");
+                setProjectManagerUserId("");
+                setSupervisorContractorId("");
+                setStartTime("");
+                setEndTime("");
+                setComment("");
+                setInternalNote("");
+              }}
+              className={`flex-1 rounded px-2 py-1 text-xs font-medium ${
+                targetMode === "project"
+                  ? "bg-white text-pink-600 shadow-sm"
+                  : "text-gray-500 hover:text-gray-700"
+              }`}
+            >
+              Project
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTargetMode("co");
+                setError("");
                 setProjectId("");
+                setProjectQuery("");
+                setSovPicks([]);
+                setScopePicks([]);
+                setCoPicks([]);
+                setWorkerScopePick("");
+                setSupervisorUserId("");
+                setProjectManagerUserId("");
+                setSupervisorContractorId("");
+                setStartTime("");
+                setEndTime("");
+                setComment("");
+                setInternalNote("");
               }}
-              placeholder="Search projects..."
-              className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
-            />
-            {projectQuery && !projectId ? (
-              <div className="mt-1 max-h-40 overflow-auto rounded border border-gray-200 bg-white shadow-sm">
-                {filteredProjects.slice(0, 8).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => {
-                      setProjectId(p.id);
-                      setProjectQuery(p.jobTitle);
-                      setSovPicks([]);
-                      setScopePicks([]);
-                      setCoPicks([]);
-                      setWorkerScopePick("");
-                      setComment("");
-                      setInternalNote("");
-                    }}
-                    className="block w-full truncate px-2 py-1.5 text-left text-xs text-gray-700 hover:bg-pink-50"
-                    title={p.jobTitle}
-                  >
-                    {p.jobTitle}
-                  </button>
-                ))}
-                {filteredProjects.length === 0 ? (
-                  <div className="px-2 py-1.5 text-xs text-gray-400">No matching projects</div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-          )}
-
-          {showTaskDetails && selectedProject ? (
-            <CollapsibleField
-              label="Task details"
-              summary={taskDetailsSummary}
-              open={taskDetailsOpen}
-              onToggle={() => setTaskDetailsOpen((v) => !v)}
-            >
-              {showSovPicker ? (
-                <div>
-                  <label className="block text-xs font-medium text-gray-600">SOV item(s) being worked on</label>
-                  <div className="mt-1">
-                    {selectedProject.sovItems.length > 0 ? (
-                      <>
-                        <SOVMultiCombobox sovItems={selectedProject.sovItems} selectedIds={sovPicks} onChange={setSovPicks} hideCompleted />
-                        <SOVPriceSummary sovItems={selectedProject.sovItems} selectedIds={sovPicks} />
-                      </>
-                    ) : (
-                      <div>
-                        <p className="text-xs text-gray-400">No SOV items on this project yet.</p>
-                        <textarea
-                          value={comment}
-                          onChange={(e) => setComment(e.target.value)}
-                          placeholder="Describe what's being worked on this day..."
-                          rows={2}
-                          className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
-                        />
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ) : null}
-
-              {selectedGroup === "JANITORIAL_TURNOVER_REQUESTS" && availableScopeOptions.length > 0 ? (
-                <div>
-                  <label className="block text-xs font-medium text-gray-600">Scope covered this day</label>
-                  <div className="mt-1 flex flex-wrap gap-1.5">
-                    {availableScopeOptions.map((opt) => {
-                      const active = scopePicks.includes(opt.value);
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() =>
-                            setScopePicks((prev) =>
-                              prev.includes(opt.value) ? prev.filter((v) => v !== opt.value) : [...prev, opt.value]
-                            )
-                          }
-                          className={`rounded-full px-2.5 py-1 text-xs font-medium ${
-                            active ? "bg-pink-600 text-white" : "border border-gray-300 text-gray-600 hover:border-pink-400"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-
-              {selectedProject.changeOrders.length > 0 ? (
-                <div>
-                  <label className="block text-xs font-medium text-gray-600">Change order(s) covered this day</label>
-                  <p className="mt-0.5 text-[11px] text-gray-400">
-                    Leave unchecked for plain project-scope work.
-                  </p>
-                  <div className="mt-1 flex flex-wrap gap-1.5">
-                    {selectedProject.changeOrders.map((co) => {
-                      const active = coPicks.includes(co.id);
-                      return (
-                        <button
-                          key={co.id}
-                          type="button"
-                          onClick={() =>
-                            setCoPicks((prev) =>
-                              prev.includes(co.id) ? prev.filter((v) => v !== co.id) : [...prev, co.id]
-                            )
-                          }
-                          className={`rounded-full px-2.5 py-1 text-xs font-medium ${
-                            active ? "bg-blue-600 text-white" : "border border-gray-300 text-gray-600 hover:border-blue-400"
-                          }`}
-                        >
-                          {co.title}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-            </CollapsibleField>
-          ) : null}
-
-          <div>
-            <label className="block text-xs font-medium text-gray-600">Supervisor</label>
-            <SearchableSelect
-              value={supervisorUserId}
-              onChange={setSupervisorUserId}
-              options={supervisors.map((s) => ({ value: s.id, label: s.displayName }))}
-              placeholder="Search supervisors…"
-              allLabel="Select a supervisor..."
-              className="mt-1"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="block text-xs font-medium text-gray-600">PM (if no supervisor)</label>
-              <SearchableSelect
-                value={projectManagerUserId}
-                onChange={setProjectManagerUserId}
-                options={projectManagers.filter((p) => p.pickable !== false || p.id === projectManagerUserId).map((p) => ({ value: p.id, label: p.displayName }))}
-                placeholder="Search PMs…"
-                allLabel="None"
-                className="mt-1"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-600">Contractor (if no supervisor)</label>
-              <SearchableSelect
-                value={supervisorContractorId}
-                onChange={setSupervisorContractorId}
-                options={contractors.map((c) => ({ value: c.id, label: c.displayName }))}
-                placeholder="Search contractors…"
-                allLabel="None"
-                className="mt-1"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-gray-600">Time (optional - leave blank for all-day)</label>
-            <div className="mt-1 flex items-center gap-2">
-              <input
-                type="time"
-                value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-                className="w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900"
-              />
-              <span className="text-xs text-gray-400">to</span>
-              <input
-                type="time"
-                value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
-                className="w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-gray-600">Internal note (staff only, never sent)</label>
-            <textarea
-              value={internalNote}
-              onChange={(e) => setInternalNote(e.target.value)}
-              placeholder="Pricing, client issues, reminders for the office..."
-              rows={2}
-              className="mt-1 w-full rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
-            />
-          </div>
-
-          {targetMode === "project" ? (
-            <CollapsibleField
-              label="Duplicate to more days"
-              summary={pickedKeys.size === 0 ? "not set" : `${allDateKeys!.length} days`}
-              open={repeatOpen}
-              onToggle={() => setRepeatOpen((v) => !v)}
-            >
-              <MiniCalendarPicker
-                selectedKeys={new Set([dateKey, ...pickedKeys])}
-                onToggle={toggleDuplicateDay}
-                minDateKey={dateKey}
-                initialMonthAnchor={dateKey}
-              />
-              <p className="text-xs text-gray-500">
-                {pickedKeys.size === 0
-                  ? "This day is always included - tap more days to also duplicate onto, they don't need to be in a row."
-                  : `Duplicates to ${allDateKeys!.length} days: ${allDateKeys!.join(", ")}`}
-              </p>
-            </CollapsibleField>
-          ) : (
-            <p className="text-[11px] text-gray-400">
-              Change orders are assigned one day at a time for now - repeat scheduling isn&apos;t available here yet.
-            </p>
-          )}
-
-          {error ? (
-            <div className="rounded border border-red-300 bg-red-50 p-2 text-xs text-red-600">{error}</div>
-          ) : null}
-
-          <div className="flex gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 rounded border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100"
-            >
-              Close
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="flex-1 rounded bg-pink-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-pink-500 disabled:opacity-50"
-            >
-              {saving ? "Assigning..." : "Assign"}
-            </button>
-          </div>
-        </form>
-
-        <div className="mt-4 border-t border-gray-100 pt-4">
-        <CollapsibleField
-          label="Crew for this day"
-          summary={crewSummary}
-          open={crewOpen}
-          onToggle={() => setCrewOpen((v) => !v)}
-        >
-          {targetMode === "co" ? (
-            existingCoWorkers.length > 0 ? (
-              <ul className="space-y-1.5">
-                {existingCoWorkers.map((w) => {
-                  const co = changeOrderOptions.find((c) => c.id === w.changeOrderId);
-                  const employee = w.employeeId ? employees.find((e) => e.id === w.employeeId) : null;
-                  const contractor = w.contractorId ? contractors.find((c) => c.id === w.contractorId) : null;
-                  const worker = employee ?? contractor;
-                  const workerLabel = employee
-                    ? employee.displayName
-                    : contractor
-                    ? `${contractor.displayName} (contractor)`
-                    : "Unknown worker";
-                  const noEmail = !!worker && !worker.email;
-                  return (
-                    <li
-                      key={w.id}
-                      className="flex items-center justify-between gap-2 rounded border border-gray-200 bg-gray-50 px-2 py-1.5 text-xs"
-                    >
-                      <span className="truncate" title={co?.title}>
-                        <span className="font-medium text-gray-800">{co?.title ?? "Unknown change order"}</span>
-                        <span className="text-gray-500"> - {workerLabel}</span>
-                        <AnswerMark status={answers[answerUid.coWorker(w.id)]} />
-                        {noEmail ? (
-                          <span className="text-gray-400" title="No email on file - didn't get a schedule invite">
-                            {" "}
-                            (no email)
-                          </span>
-                        ) : null}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteCoWorker(w.id)}
-                        disabled={deletingWorkerId === w.id}
-                        className="shrink-0 text-gray-400 hover:text-red-500 disabled:opacity-50"
-                      >
-                        ×
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <p className="text-xs text-gray-400">No workers scheduled yet for this day.</p>
-            )
-          ) : existingWorkers.length > 0 ? (
-            <ul className="space-y-1.5">
-              {existingWorkers.map((w) => {
-                const project = projects.find((p) => p.id === w.projectId);
-                const employee = w.employeeId ? employees.find((e) => e.id === w.employeeId) : null;
-                const contractor = w.contractorId ? contractors.find((c) => c.id === w.contractorId) : null;
-                const workerLabel = employee
-                  ? employee.displayName
-                  : contractor
-                  ? `${contractor.displayName} (contractor)`
-                  : "Unknown worker";
-                const noEmail = !!(employee ?? contractor) && !(employee ?? contractor)?.email;
-                // Scope reassignment is only offered for the project
-                // currently selected above (splitOptions reflects live
-                // Task details picks for that one project) — other rows
-                // just show a best-effort label from their own project.
-                const isSelectedProject = w.projectId === projectId;
-                const rowGroup = project ? calendarSegmentGroup(project.segment) : null;
-                const assignedId = rowGroup === "POST_CONSTRUCTION" ? w.assignedSovItemId : w.assignedScopeItem;
-                const assignedLabel =
-                  rowGroup === "POST_CONSTRUCTION"
-                    ? project?.sovItems.find((s) => s.id === assignedId)?.description ?? null
-                    : assignedId
-                    ? turnoverScopeDisplayLabel(assignedId, project?.otherScopeDescription)
-                    : null;
-                return (
-                  <li
-                    key={w.id}
-                    className="flex items-center justify-between gap-2 rounded border border-gray-200 bg-gray-50 px-2 py-1.5 text-xs"
-                  >
-                    <span className="truncate" title={project?.jobTitle}>
-                      <span className="font-medium text-gray-800">{project?.jobTitle ?? "Unknown project"}</span>
-                      <span className="text-gray-500"> - {workerLabel}</span>
-                      <AnswerMark status={answers[answerUid.worker(w.id)]} />
-                      {noEmail ? (
-                        <span className="text-gray-400" title="No email on file - didn't get a schedule invite">
-                          {" "}
-                          (no email)
-                        </span>
-                      ) : null}
-                      {w.seriesId ? <span className="text-gray-400"> · repeating</span> : null}
-                    </span>
-                    <span className="flex shrink-0 items-center gap-2">
-                      {isSelectedProject && splitOptions.length > 1 ? (
-                        <select
-                          value={assignedId ?? ""}
-                          onChange={(e) => handleReassignWorker(w, rowGroup, e.target.value || null)}
-                          disabled={reassigningWorkerId === w.id}
-                          title="Which scope this worker is covering"
-                          className="max-w-[90px] rounded border border-gray-300 bg-white px-1 py-0.5 text-[10px] text-gray-700"
-                        >
-                          <option value="">- unassigned -</option>
-                          {splitOptions.map((o) => (
-                            <option key={o.id} value={o.id}>
-                              {o.label}
-                            </option>
-                          ))}
-                        </select>
-                      ) : assignedLabel ? (
-                        <span className="truncate rounded-full bg-pink-100 px-1.5 py-0.5 text-[10px] font-medium text-pink-700">
-                          {assignedLabel}
-                        </span>
-                      ) : null}
-                      {w.seriesId ? (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSeries(w.seriesId!)}
-                          disabled={deletingSeriesId === w.seriesId}
-                          title="Remove every day in this repeating series"
-                          className="text-[10px] font-medium text-gray-400 hover:text-red-500 disabled:opacity-50"
-                        >
-                          remove all
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteWorker(w.id)}
-                        disabled={deletingWorkerId === w.id}
-                        className="text-gray-400 hover:text-red-500 disabled:opacity-50"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <p className="text-xs text-gray-400">No workers scheduled yet for this day.</p>
-          )}
-
-          <p className="text-[11px] text-gray-400">
-            Uses the {targetMode === "co" ? "change order" : "project"} selected above. Not emailed - for planning only.
-          </p>
-
-          {targetMode === "project" && splitOptions.length > 1 ? (
-            <div>
-              <label className="block text-[11px] font-medium text-gray-600">Next worker covers</label>
-              <select
-                value={workerScopePick}
-                onChange={(e) => setWorkerScopePick(e.target.value)}
-                className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900"
-              >
-                <option value="">Covering which scope?</option>
-                {splitOptions.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : null}
-
-          <div className="flex gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setWorkerType("employee");
-                setWorkerWarning(null);
-              }}
-              className={`rounded px-2 py-1 text-[11px] font-medium ${
-                workerType === "employee" ? "bg-gray-700 text-white" : "border border-gray-300 text-gray-600 hover:border-gray-400"
+              className={`flex-1 rounded px-2 py-1 text-xs font-medium ${
+                targetMode === "co"
+                  ? "bg-white text-pink-600 shadow-sm"
+                  : "text-gray-500 hover:text-gray-700"
               }`}
             >
-              Employee
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setWorkerType("contractor");
-                setWorkerWarning(null);
-              }}
-              className={`rounded px-2 py-1 text-[11px] font-medium ${
-                workerType === "contractor" ? "bg-gray-700 text-white" : "border border-gray-300 text-gray-600 hover:border-gray-400"
-              }`}
-            >
-              Contractor
+              Change order
             </button>
           </div>
-
-          <div className="mt-1.5 flex gap-2">
-            {workerType === "employee" ? (
-              <div className="relative flex-1">
+          <form
+            onSubmit={targetMode === "co" ? handleAssignCo : handleAssign}
+            className="mt-3 space-y-3"
+          >
+            {targetMode === "co" ? (
+              <div>
+                <label className="block text-xs font-medium text-gray-600">
+                  Change order
+                </label>
                 <input
-                  ref={workerSearchRef}
                   type="text"
-                  value={employeeId ? employees.find((e) => e.id === employeeId)?.displayName ?? "" : employeeQuery}
+                  value={
+                    coId
+                      ? `${selectedCo?.title ?? ""} (${selectedCo?.projectTitle ?? ""})`
+                      : coQuery
+                  }
                   onChange={(e) => {
-                    setEmployeeQuery(e.target.value);
-                    setEmployeeId("");
-                    setWorkerWarning(null);
+                    setCoQuery(e.target.value);
+                    setCoId("");
                   }}
-                  placeholder="Search workers..."
-                  className="w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
+                  placeholder="Search change orders..."
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
                 />
-                {employeeQuery && !employeeId ? (
-                  <div ref={workerMatchesRef} style={workerMatchesStyle} className="overflow-auto rounded border border-gray-200 bg-white shadow-lg">
-                    {filteredEmployees.slice(0, 8).map((e) => (
+                {coQuery && !coId ? (
+                  <div className="mt-1 max-h-40 overflow-auto rounded border border-gray-200 bg-white shadow-sm">
+                    {filteredCos.slice(0, 8).map((co) => (
                       <button
-                        key={e.id}
+                        key={co.id}
                         type="button"
                         onClick={() => {
-                          setEmployeeId(e.id);
-                          setEmployeeQuery(e.displayName);
+                          setCoId(co.id);
+                          setCoQuery(co.title);
+                          setComment("");
+                          setInternalNote("");
                         }}
                         className="block w-full truncate px-2 py-1.5 text-left text-xs text-gray-700 hover:bg-pink-50"
+                        title={`${co.title} - ${co.projectTitle}`}
                       >
-                        {e.displayName}
-                        {!e.email ? <span className="text-gray-400"> (no email)</span> : null}
+                        <span className="font-medium">{co.title}</span>
+                        <span className="text-gray-400">
+                          {" "}
+                          - {co.projectTitle}
+                        </span>
                       </button>
                     ))}
-                    {filteredEmployees.length === 0 ? (
-                      <div className="px-2 py-1.5 text-xs text-gray-400">No matching workers</div>
+                    {filteredCos.length === 0 ? (
+                      <div className="px-2 py-1.5 text-xs text-gray-400">
+                        No matching change orders
+                      </div>
                     ) : null}
                   </div>
                 ) : null}
               </div>
             ) : (
-              <div className="relative flex-1">
+              <div>
+                <label className="block text-xs font-medium text-gray-600">
+                  Project
+                </label>
                 <input
-                  ref={workerSearchRef}
                   type="text"
-                  value={contractorId ? contractors.find((c) => c.id === contractorId)?.displayName ?? "" : contractorQuery}
+                  value={
+                    projectId
+                      ? (projects.find((p) => p.id === projectId)?.jobTitle ??
+                        "")
+                      : projectQuery
+                  }
                   onChange={(e) => {
-                    setContractorQuery(e.target.value);
-                    setContractorId("");
-                    setWorkerWarning(null);
+                    setProjectQuery(e.target.value);
+                    setProjectId("");
                   }}
-                  placeholder="Search contractors..."
-                  className="w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
+                  placeholder="Search projects..."
+                  className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
                 />
-                {contractorQuery && !contractorId ? (
-                  <div ref={workerMatchesRef} style={workerMatchesStyle} className="overflow-auto rounded border border-gray-200 bg-white shadow-lg">
-                    {filteredContractors.slice(0, 8).map((c) => (
+                {projectQuery && !projectId ? (
+                  <div className="mt-1 max-h-40 overflow-auto rounded border border-gray-200 bg-white shadow-sm">
+                    {filteredProjects.slice(0, 8).map((p) => (
                       <button
-                        key={c.id}
+                        key={p.id}
                         type="button"
                         onClick={() => {
-                          setContractorId(c.id);
-                          setContractorQuery(c.displayName);
+                          setProjectId(p.id);
+                          setProjectQuery(p.jobTitle);
+                          setSovPicks([]);
+                          setScopePicks([]);
+                          setCoPicks([]);
+                          setWorkerScopePick("");
+                          setComment("");
+                          setInternalNote("");
                         }}
                         className="block w-full truncate px-2 py-1.5 text-left text-xs text-gray-700 hover:bg-pink-50"
+                        title={p.jobTitle}
                       >
-                        {c.displayName}
-                        {!c.email ? <span className="text-gray-400"> (no email)</span> : null}
+                        {p.jobTitle}
                       </button>
                     ))}
-                    {filteredContractors.length === 0 ? (
-                      <div className="px-2 py-1.5 text-xs text-gray-400">No matching contractors</div>
+                    {filteredProjects.length === 0 ? (
+                      <div className="px-2 py-1.5 text-xs text-gray-400">
+                        No matching projects
+                      </div>
                     ) : null}
                   </div>
                 ) : null}
               </div>
             )}
-            <button
-              type="button"
-              onClick={() => handleAddWorker()}
-              disabled={addingWorker}
-              className="shrink-0 rounded bg-gray-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-600 disabled:opacity-50"
-            >
-              {addingWorker ? "Adding..." : "Add"}
-            </button>
-          </div>
-          {workerWarning ? (
-            <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-800">
-              <p>⚠ {workerWarning}</p>
+
+            {showTaskDetails && selectedProject ? (
+              <CollapsibleField
+                label="Task details"
+                summary={taskDetailsSummary}
+                open={taskDetailsOpen}
+                onToggle={() => setTaskDetailsOpen((v) => !v)}
+              >
+                {showSovPicker ? (
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600">
+                      SOV item(s) being worked on
+                    </label>
+                    <div className="mt-1">
+                      {selectedProject.sovItems.length > 0 ? (
+                        <>
+                          <SOVMultiCombobox
+                            sovItems={selectedProject.sovItems}
+                            selectedIds={sovPicks}
+                            onChange={setSovPicks}
+                            hideCompleted
+                          />
+                          <SOVPriceSummary
+                            sovItems={selectedProject.sovItems}
+                            selectedIds={sovPicks}
+                          />
+                        </>
+                      ) : (
+                        <div>
+                          <p className="text-xs text-gray-400">
+                            No SOV items on this project yet.
+                          </p>
+                          <textarea
+                            value={comment}
+                            onChange={(e) => setComment(e.target.value)}
+                            placeholder="Describe what's being worked on this day..."
+                            rows={2}
+                            className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
+
+                {selectedGroup === "JANITORIAL_TURNOVER_REQUESTS" &&
+                availableScopeOptions.length > 0 ? (
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600">
+                      Scope covered this day
+                    </label>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {availableScopeOptions.map((opt) => {
+                        const active = scopePicks.includes(opt.value);
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() =>
+                              setScopePicks((prev) =>
+                                prev.includes(opt.value)
+                                  ? prev.filter((v) => v !== opt.value)
+                                  : [...prev, opt.value],
+                              )
+                            }
+                            className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                              active
+                                ? "bg-pink-600 text-white"
+                                : "border border-gray-300 text-gray-600 hover:border-pink-400"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {selectedProject.changeOrders.length > 0 ? (
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600">
+                      Change order(s) covered this day
+                    </label>
+                    <p className="mt-0.5 text-[11px] text-gray-400">
+                      Leave unchecked for plain project-scope work.
+                    </p>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {selectedProject.changeOrders.map((co) => {
+                        const active = coPicks.includes(co.id);
+                        return (
+                          <button
+                            key={co.id}
+                            type="button"
+                            onClick={() =>
+                              setCoPicks((prev) =>
+                                prev.includes(co.id)
+                                  ? prev.filter((v) => v !== co.id)
+                                  : [...prev, co.id],
+                              )
+                            }
+                            className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                              active
+                                ? "bg-blue-600 text-white"
+                                : "border border-gray-300 text-gray-600 hover:border-blue-400"
+                            }`}
+                          >
+                            {co.title}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </CollapsibleField>
+            ) : null}
+
+            <div>
+              <label className="block text-xs font-medium text-gray-600">
+                Supervisor
+              </label>
+              <SearchableSelect
+                value={supervisorUserId}
+                onChange={setSupervisorUserId}
+                options={supervisors.map((s) => ({
+                  value: s.id,
+                  label: s.displayName,
+                }))}
+                placeholder="Search supervisors…"
+                allLabel="Select a supervisor..."
+                className="mt-1"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-medium text-gray-600">
+                  PM (if no supervisor)
+                </label>
+                <SearchableSelect
+                  value={projectManagerUserId}
+                  onChange={setProjectManagerUserId}
+                  options={projectManagers
+                    .filter(
+                      (p) =>
+                        p.pickable !== false || p.id === projectManagerUserId,
+                    )
+                    .map((p) => ({ value: p.id, label: p.displayName }))}
+                  placeholder="Search PMs…"
+                  allLabel="None"
+                  className="mt-1"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-600">
+                  Contractor (if no supervisor)
+                </label>
+                <SearchableSelect
+                  value={supervisorContractorId}
+                  onChange={setSupervisorContractorId}
+                  options={contractors.map((c) => ({
+                    value: c.id,
+                    label: c.displayName,
+                  }))}
+                  placeholder="Search contractors…"
+                  allLabel="None"
+                  className="mt-1"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-gray-600">
+                Time (optional - leave blank for all-day)
+              </label>
+              <div className="mt-1 flex items-center gap-2">
+                <input
+                  type="time"
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
+                  className="w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900"
+                />
+                <span className="text-xs text-gray-400">to</span>
+                <input
+                  type="time"
+                  value={endTime}
+                  onChange={(e) => setEndTime(e.target.value)}
+                  className="w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-gray-600">
+                Day note
+              </label>
+              <textarea
+                value={dayNote}
+                onChange={(e) => setDayNote(e.target.value)}
+                placeholder="What's happening on this day..."
+                rows={2}
+                className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600">
+                External note (authorized property users)
+              </label>
+              <textarea
+                value={externalNote}
+                onChange={(e) => setExternalNote(e.target.value)}
+                placeholder="Information for authorized external users..."
+                rows={2}
+                className="mt-1 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600">
+                Internal note (staff only, never sent)
+              </label>
+              <textarea
+                value={internalNote}
+                onChange={(e) => setInternalNote(e.target.value)}
+                placeholder="Pricing, client issues, reminders for the office..."
+                rows={2}
+                className="mt-1 w-full rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
+              />
+            </div>
+
+            {targetMode === "project" ? (
+              <CollapsibleField
+                label="Duplicate to more days"
+                summary={
+                  pickedKeys.size === 0
+                    ? "not set"
+                    : `${allDateKeys!.length} days`
+                }
+                open={repeatOpen}
+                onToggle={() => setRepeatOpen((v) => !v)}
+              >
+                <MiniCalendarPicker
+                  selectedKeys={new Set([dateKey, ...pickedKeys])}
+                  onToggle={toggleDuplicateDay}
+                  minDateKey={dateKey}
+                  initialMonthAnchor={dateKey}
+                />
+                <p className="text-xs text-gray-500">
+                  {pickedKeys.size === 0
+                    ? "This day is always included - tap more days to also duplicate onto, they don't need to be in a row."
+                    : `Duplicates to ${allDateKeys!.length} days: ${allDateKeys!.join(", ")}`}
+                </p>
+              </CollapsibleField>
+            ) : (
+              <p className="text-[11px] text-gray-400">
+                Change orders are assigned one day at a time for now - repeat
+                scheduling isn&apos;t available here yet.
+              </p>
+            )}
+
+            {error ? (
+              <div className="rounded border border-red-300 bg-red-50 p-2 text-xs text-red-600">
+                {error}
+              </div>
+            ) : null}
+
+            <div className="flex gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => handleAddWorker(true)}
-                className="mt-1 font-semibold underline hover:no-underline"
+                onClick={onClose}
+                className="flex-1 rounded border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100"
               >
-                Add anyway
+                Close
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="flex-1 rounded bg-pink-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-pink-500 disabled:opacity-50"
+              >
+                {saving ? "Assigning..." : "Assign"}
               </button>
             </div>
-          ) : null}
-          {workerError ? (
-            <div className="mt-2 rounded border border-red-300 bg-red-50 p-2 text-xs text-red-600">{workerError}</div>
-          ) : null}
-        </CollapsibleField>
-        </div>
+          </form>
+
+          <div className="mt-4 border-t border-gray-100 pt-4">
+            <CollapsibleField
+              label="Crew for this day"
+              summary={crewSummary}
+              open={crewOpen}
+              onToggle={() => setCrewOpen((v) => !v)}
+            >
+              {targetMode === "co" ? (
+                existingCoWorkers.length > 0 ? (
+                  <ul className="space-y-1.5">
+                    {existingCoWorkers.map((w) => {
+                      const co = changeOrderOptions.find(
+                        (c) => c.id === w.changeOrderId,
+                      );
+                      const employee = w.employeeId
+                        ? employees.find((e) => e.id === w.employeeId)
+                        : null;
+                      const contractor = w.contractorId
+                        ? contractors.find((c) => c.id === w.contractorId)
+                        : null;
+                      const worker = employee ?? contractor;
+                      const workerLabel = employee
+                        ? employee.displayName
+                        : contractor
+                          ? `${contractor.displayName} (contractor)`
+                          : "Unknown worker";
+                      const noEmail = !!worker && !worker.email;
+                      return (
+                        <li
+                          key={w.id}
+                          className="flex items-center justify-between gap-2 rounded border border-gray-200 bg-gray-50 px-2 py-1.5 text-xs"
+                        >
+                          <span className="truncate" title={co?.title}>
+                            <span className="font-medium text-gray-800">
+                              {co?.title ?? "Unknown change order"}
+                            </span>
+                            <span className="text-gray-500">
+                              {" "}
+                              - {workerLabel}
+                            </span>
+                            <AnswerMark
+                              status={answers[answerUid.coWorker(w.id)]}
+                            />
+                            {noEmail ? (
+                              <span
+                                className="text-gray-400"
+                                title="No email on file - didn't get a schedule invite"
+                              >
+                                {" "}
+                                (no email)
+                              </span>
+                            ) : null}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCoWorker(w.id)}
+                            disabled={deletingWorkerId === w.id}
+                            className="shrink-0 text-gray-400 hover:text-red-500 disabled:opacity-50"
+                          >
+                            ×
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-gray-400">
+                    No workers scheduled yet for this day.
+                  </p>
+                )
+              ) : existingWorkers.length > 0 ? (
+                <ul className="space-y-1.5">
+                  {existingWorkers.map((w) => {
+                    const project = projects.find((p) => p.id === w.projectId);
+                    const employee = w.employeeId
+                      ? employees.find((e) => e.id === w.employeeId)
+                      : null;
+                    const contractor = w.contractorId
+                      ? contractors.find((c) => c.id === w.contractorId)
+                      : null;
+                    const workerLabel = employee
+                      ? employee.displayName
+                      : contractor
+                        ? `${contractor.displayName} (contractor)`
+                        : "Unknown worker";
+                    const noEmail =
+                      !!(employee ?? contractor) &&
+                      !(employee ?? contractor)?.email;
+                    // Scope reassignment is only offered for the project
+                    // currently selected above (splitOptions reflects live
+                    // Task details picks for that one project) — other rows
+                    // just show a best-effort label from their own project.
+                    const isSelectedProject = w.projectId === projectId;
+                    const rowGroup = project
+                      ? calendarSegmentGroup(project.segment)
+                      : null;
+                    const assignedId =
+                      rowGroup === "POST_CONSTRUCTION"
+                        ? w.assignedSovItemId
+                        : w.assignedScopeItem;
+                    const assignedLabel =
+                      rowGroup === "POST_CONSTRUCTION"
+                        ? (project?.sovItems.find((s) => s.id === assignedId)
+                            ?.description ?? null)
+                        : assignedId
+                          ? turnoverScopeDisplayLabel(
+                              assignedId,
+                              project?.otherScopeDescription,
+                            )
+                          : null;
+                    return (
+                      <li
+                        key={w.id}
+                        className="flex items-center justify-between gap-2 rounded border border-gray-200 bg-gray-50 px-2 py-1.5 text-xs"
+                      >
+                        <span className="truncate" title={project?.jobTitle}>
+                          <span className="font-medium text-gray-800">
+                            {project?.jobTitle ?? "Unknown project"}
+                          </span>
+                          <span className="text-gray-500">
+                            {" "}
+                            - {workerLabel}
+                          </span>
+                          <AnswerMark
+                            status={answers[answerUid.worker(w.id)]}
+                          />
+                          {noEmail ? (
+                            <span
+                              className="text-gray-400"
+                              title="No email on file - didn't get a schedule invite"
+                            >
+                              {" "}
+                              (no email)
+                            </span>
+                          ) : null}
+                          {w.seriesId ? (
+                            <span className="text-gray-400"> · repeating</span>
+                          ) : null}
+                        </span>
+                        <span className="flex shrink-0 items-center gap-2">
+                          {isSelectedProject && splitOptions.length > 1 ? (
+                            <select
+                              value={assignedId ?? ""}
+                              onChange={(e) =>
+                                handleReassignWorker(
+                                  w,
+                                  rowGroup,
+                                  e.target.value || null,
+                                )
+                              }
+                              disabled={reassigningWorkerId === w.id}
+                              title="Which scope this worker is covering"
+                              className="max-w-[90px] rounded border border-gray-300 bg-white px-1 py-0.5 text-[10px] text-gray-700"
+                            >
+                              <option value="">- unassigned -</option>
+                              {splitOptions.map((o) => (
+                                <option key={o.id} value={o.id}>
+                                  {o.label}
+                                </option>
+                              ))}
+                            </select>
+                          ) : assignedLabel ? (
+                            <span className="truncate rounded-full bg-pink-100 px-1.5 py-0.5 text-[10px] font-medium text-pink-700">
+                              {assignedLabel}
+                            </span>
+                          ) : null}
+                          {w.seriesId ? (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSeries(w.seriesId!)}
+                              disabled={deletingSeriesId === w.seriesId}
+                              title="Remove every day in this repeating series"
+                              className="text-[10px] font-medium text-gray-400 hover:text-red-500 disabled:opacity-50"
+                            >
+                              remove all
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWorker(w.id)}
+                            disabled={deletingWorkerId === w.id}
+                            className="text-gray-400 hover:text-red-500 disabled:opacity-50"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="text-xs text-gray-400">
+                  No workers scheduled yet for this day.
+                </p>
+              )}
+
+              <p className="text-[11px] text-gray-400">
+                Uses the {targetMode === "co" ? "change order" : "project"}{" "}
+                selected above. Not emailed - for planning only.
+              </p>
+
+              {targetMode === "project" && splitOptions.length > 1 ? (
+                <div>
+                  <label className="block text-[11px] font-medium text-gray-600">
+                    Next worker covers
+                  </label>
+                  <select
+                    value={workerScopePick}
+                    onChange={(e) => setWorkerScopePick(e.target.value)}
+                    className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-xs text-gray-900"
+                  >
+                    <option value="">Covering which scope?</option>
+                    {splitOptions.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkerType("employee");
+                    setWorkerWarning(null);
+                  }}
+                  className={`rounded px-2 py-1 text-[11px] font-medium ${
+                    workerType === "employee"
+                      ? "bg-gray-700 text-white"
+                      : "border border-gray-300 text-gray-600 hover:border-gray-400"
+                  }`}
+                >
+                  Employee
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkerType("contractor");
+                    setWorkerWarning(null);
+                  }}
+                  className={`rounded px-2 py-1 text-[11px] font-medium ${
+                    workerType === "contractor"
+                      ? "bg-gray-700 text-white"
+                      : "border border-gray-300 text-gray-600 hover:border-gray-400"
+                  }`}
+                >
+                  Contractor
+                </button>
+              </div>
+
+              <div className="mt-1.5 flex gap-2">
+                {workerType === "employee" ? (
+                  <div className="relative flex-1">
+                    <input
+                      ref={workerSearchRef}
+                      type="text"
+                      value={
+                        employeeId
+                          ? (employees.find((e) => e.id === employeeId)
+                              ?.displayName ?? "")
+                          : employeeQuery
+                      }
+                      onChange={(e) => {
+                        setEmployeeQuery(e.target.value);
+                        setEmployeeId("");
+                        setWorkerWarning(null);
+                      }}
+                      placeholder="Search workers..."
+                      className="w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
+                    />
+                    {employeeQuery && !employeeId ? (
+                      <div
+                        ref={workerMatchesRef}
+                        style={workerMatchesStyle}
+                        className="overflow-auto rounded border border-gray-200 bg-white shadow-lg"
+                      >
+                        {filteredEmployees.slice(0, 8).map((e) => (
+                          <button
+                            key={e.id}
+                            type="button"
+                            onClick={() => {
+                              setEmployeeId(e.id);
+                              setEmployeeQuery(e.displayName);
+                            }}
+                            className="block w-full truncate px-2 py-1.5 text-left text-xs text-gray-700 hover:bg-pink-50"
+                          >
+                            {e.displayName}
+                            {!e.email ? (
+                              <span className="text-gray-400"> (no email)</span>
+                            ) : null}
+                          </button>
+                        ))}
+                        {filteredEmployees.length === 0 ? (
+                          <div className="px-2 py-1.5 text-xs text-gray-400">
+                            No matching workers
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="relative flex-1">
+                    <input
+                      ref={workerSearchRef}
+                      type="text"
+                      value={
+                        contractorId
+                          ? (contractors.find((c) => c.id === contractorId)
+                              ?.displayName ?? "")
+                          : contractorQuery
+                      }
+                      onChange={(e) => {
+                        setContractorQuery(e.target.value);
+                        setContractorId("");
+                        setWorkerWarning(null);
+                      }}
+                      placeholder="Search contractors..."
+                      className="w-full rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-900 placeholder-gray-400"
+                    />
+                    {contractorQuery && !contractorId ? (
+                      <div
+                        ref={workerMatchesRef}
+                        style={workerMatchesStyle}
+                        className="overflow-auto rounded border border-gray-200 bg-white shadow-lg"
+                      >
+                        {filteredContractors.slice(0, 8).map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => {
+                              setContractorId(c.id);
+                              setContractorQuery(c.displayName);
+                            }}
+                            className="block w-full truncate px-2 py-1.5 text-left text-xs text-gray-700 hover:bg-pink-50"
+                          >
+                            {c.displayName}
+                            {!c.email ? (
+                              <span className="text-gray-400"> (no email)</span>
+                            ) : null}
+                          </button>
+                        ))}
+                        {filteredContractors.length === 0 ? (
+                          <div className="px-2 py-1.5 text-xs text-gray-400">
+                            No matching contractors
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleAddWorker()}
+                  disabled={addingWorker}
+                  className="shrink-0 rounded bg-gray-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-600 disabled:opacity-50"
+                >
+                  {addingWorker ? "Adding..." : "Add"}
+                </button>
+              </div>
+              {workerWarning ? (
+                <div className="mt-2 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-800">
+                  <p>⚠ {workerWarning}</p>
+                  <button
+                    type="button"
+                    onClick={() => handleAddWorker(true)}
+                    className="mt-1 font-semibold underline hover:no-underline"
+                  >
+                    Add anyway
+                  </button>
+                </div>
+              ) : null}
+              {workerError ? (
+                <div className="mt-2 rounded border border-red-300 bg-red-50 p-2 text-xs text-red-600">
+                  {workerError}
+                </div>
+              ) : null}
+            </CollapsibleField>
+          </div>
         </div>
       </div>
     </div>

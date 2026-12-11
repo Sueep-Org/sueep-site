@@ -1198,9 +1198,6 @@ model ChangeOrderDayAssignment {
   noteUpdatedByUserId String?
   noteUpdatedByName   String?
 
-  /// Staff-only note for this day. Never included in invites or emails.
-  internalNote String?
-
   /// Day key the change order's requester was last told this day is
   /// confirmed (see ProjectDayAssignment.requesterNotifiedFor)
   requesterNotifiedFor String?
@@ -1616,10 +1613,9 @@ model ProjectDayAssignment {
   /// there are no SOV items yet to pick from, so coverage can still be
   /// described and shown on the calendar.
   comment String?
-  /// Legacy comment content is migrated by the application into dayNote;
-  /// these nullable fields preserve the three note types separately.
+  /// Legacy comment content is not migrated or reinterpreted.
+  /// Day and external note fields are independent of legacy comments.
   dayNote      String?
-  internalNote String?
   externalNote String?
 
   /// Note-edit attribution is kept separately from coverage/financial fields.

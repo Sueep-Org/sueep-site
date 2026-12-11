@@ -16,7 +16,10 @@ import {
   type ScheduleSovRequest,
   type ScheduleWorkerAssignment,
 } from "@/lib/erp/schedule";
-import { contractedTurnoverScope, parseCompletedScopeItems } from "@/lib/erp/turnoverScope";
+import {
+  contractedTurnoverScope,
+  parseCompletedScopeItems,
+} from "@/lib/erp/turnoverScope";
 import { createCrewCollector } from "@/lib/erp/crewTimeline";
 import { hasActiveChangeOrder } from "@/lib/erp/projectLifecycle";
 import { todayEasternAsUtcMidnight } from "@/lib/erp/dates";
@@ -35,7 +38,11 @@ import {
 import { SchedulePlanner } from "./SchedulePlanner";
 import { crewOf } from "@/lib/erp/subCrew";
 import { isPmLevel } from "@/lib/erpRoles";
-import { canMarkScheduleDayComplete, canAssignSchedule } from "@/lib/erpAuth";
+import {
+  canMarkScheduleDayComplete,
+  canAssignSchedule,
+  canViewInternalScheduleNotes,
+} from "@/lib/erpAuth";
 import { loadAllSubScoresCached } from "@/lib/erp/subBidStats";
 import type { SubScores } from "@/lib/erp/subScores";
 import { SubStaffProvider } from "./SubOfferBox";
@@ -60,14 +67,18 @@ export const runtime = "nodejs";
 // Change orders in these statuses never happened (or won't) — keep them off the calendar.
 const CO_STATUS_EXCLUDED = ["REJECTED", "VOID"];
 
-type PageProps = { searchParams: Promise<{ calendar?: string; contract?: string }> };
+type PageProps = {
+  searchParams: Promise<{ calendar?: string; contract?: string }>;
+};
 
 export default async function SchedulePage({ searchParams }: PageProps) {
   const { calendar, contract } = await searchParams;
   const auth = await getErpAuth();
   // Sales and Estimation see the tab too, read-only with only the Bids category.
   const showManagement = canSeeBidCalendar(auth?.role ?? "EMPLOYEE");
-  const managementReadOnly = !canManageManagementCalendar(auth?.role ?? "EMPLOYEE");
+  const managementReadOnly = !canManageManagementCalendar(
+    auth?.role ?? "EMPLOYEE",
+  );
 
   // Each calendar tab loads only its own data: the Janitorial tab fetches
   // from /api/erp/janitorial/schedule client-side, so none of the project
@@ -87,19 +98,26 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     return (
       <div className="space-y-6">
         <h1 className="text-2xl font-semibold text-gray-900">Schedule</h1>
-        <ScheduleCalendarTabs active="janitorial" showManagement={showManagement} />
+        <ScheduleCalendarTabs
+          active="janitorial"
+          showManagement={showManagement}
+        />
         <JanitorialCalendar initialContractId={contract ?? ""} />
       </div>
     );
   }
 
-  const canFilterBySupervisor = canFilterScheduleBySupervisor(auth?.role ?? "EMPLOYEE");
+  const canFilterBySupervisor = canFilterScheduleBySupervisor(
+    auth?.role ?? "EMPLOYEE",
+  );
   const showSovPrices = canSeeJobCosts(auth?.role ?? "EMPLOYEE");
   const canSetSubPay = canSeeFinancials(auth?.role ?? "EMPLOYEE");
   const dayCheckInsLoad = loadDayCheckIns();
   // Offer picker sorts subs by Overall score; only for roles that see sub pay (scores include pricing)
   const subPortalSettingsLoad = loadSubPortalSettings();
-  const subScoresLoad = canSetSubPay ? loadAllSubScoresCached() : Promise.resolve(new Map<string, SubScores>());
+  const subScoresLoad = canSetSubPay
+    ? loadAllSubScoresCached()
+    : Promise.resolve(new Map<string, SubScores>());
 
   const [
     projectRows,
@@ -129,7 +147,12 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       // month, and never legitimately gets a supervisor or logged labor, so
       // it has no business on a day-by-day calendar. Its per-unit child
       // projects (both fields set) are real schedulable work and stay.
-      where: { NOT: { recurringContractPeriodId: { not: null }, turnoverRequestId: null } },
+      where: {
+        NOT: {
+          recurringContractPeriodId: { not: null },
+          turnoverRequestId: null,
+        },
+      },
       orderBy: [{ projectDate: "asc" }, { createdAt: "asc" }],
       select: {
         id: true,
@@ -144,7 +167,18 @@ export default async function SchedulePage({ searchParams }: PageProps) {
         contractValueCents: true,
         billingStatus: true,
         voidReason: true,
-        sov: { select: { items: { select: { id: true, description: true, completed: true, scheduledValueCents: true } } } },
+        sov: {
+          select: {
+            items: {
+              select: {
+                id: true,
+                description: true,
+                completed: true,
+                scheduledValueCents: true,
+              },
+            },
+          },
+        },
         turnoverRequest: {
           select: {
             fullClean: true,
@@ -173,7 +207,13 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     // the PROJECT_MANAGER role can be picked (Business Manager can't), but
     // anyone already on a day as PM is loaded so their name still shows.
     prisma.erpUser.findMany({
-      where: { OR: [{ role: "PROJECT_MANAGER" }, { dayAssignmentsAsPM: { some: {} } }, { coDayAssignmentsAsPM: { some: {} } }] },
+      where: {
+        OR: [
+          { role: "PROJECT_MANAGER" },
+          { dayAssignmentsAsPM: { some: {} } },
+          { coDayAssignmentsAsPM: { some: {} } },
+        ],
+      },
       select: { id: true, email: true, role: true },
       orderBy: { email: "asc" },
     }),
@@ -203,9 +243,17 @@ export default async function SchedulePage({ searchParams }: PageProps) {
         contractValueCents: true,
       },
     }),
-    prisma.projectChangeOrderLaborer.findMany({ select: { changeOrderId: true, workDate: true, name: true, hours: true } }),
+    prisma.projectChangeOrderLaborer.findMany({
+      select: { changeOrderId: true, workDate: true, name: true, hours: true },
+    }),
     prisma.projectSovScheduleRequest.findMany({
-      select: { id: true, projectId: true, requestedBy: true, requestedDate: true, sovItem: { select: { description: true } } },
+      select: {
+        id: true,
+        projectId: true,
+        requestedBy: true,
+        requestedDate: true,
+        sovItem: { select: { description: true } },
+      },
     }),
     prisma.projectDayAssignment.findMany({
       select: {
@@ -222,7 +270,9 @@ export default async function SchedulePage({ searchParams }: PageProps) {
         sovItems: { select: { id: true } },
         changeOrders: { select: { id: true } },
         comment: true,
+        dayNote: true,
         internalNote: true,
+        externalNote: true,
         nextDayUpcharge: true,
         requesterName: true,
         requesterEmail: true,
@@ -251,7 +301,18 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     }),
     prisma.contractor.findMany({
       where: { status: { not: "INACTIVE" } },
-      select: { id: true, name: true, email: true, hasInsurance: true, glExpiresAt: true, autoExpiresAt: true, umbrellaExpiresAt: true, workersCompExpiresAt: true, workersCompExempt: true, runsWithoutSupervisor: true },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        hasInsurance: true,
+        glExpiresAt: true,
+        autoExpiresAt: true,
+        umbrellaExpiresAt: true,
+        workersCompExpiresAt: true,
+        workersCompExempt: true,
+        runsWithoutSupervisor: true,
+      },
       orderBy: { name: "asc" },
     }),
     prisma.changeOrderDayAssignment.findMany({
@@ -265,7 +326,9 @@ export default async function SchedulePage({ searchParams }: PageProps) {
         startTime: true,
         endTime: true,
         comment: true,
+        dayNote: true,
         internalNote: true,
+        externalNote: true,
         subPayAssignment: { select: { contractorId: true, costCents: true } },
         subCrewContractorId: true,
         subCrewCount: true,
@@ -273,7 +336,13 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       },
     }),
     prisma.changeOrderWorkerDayAssignment.findMany({
-      select: { id: true, changeOrderId: true, employeeId: true, contractorId: true, date: true },
+      select: {
+        id: true,
+        changeOrderId: true,
+        employeeId: true,
+        contractorId: true,
+        date: true,
+      },
     }),
     // Contractor engagements count toward "confirmed" work on the calendar
     // the same way LaborEntry does for employees — see
@@ -282,20 +351,49 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     prisma.contractorAssignment.findMany({
       where: { projectId: { not: null } },
       orderBy: { createdAt: "asc" },
-      select: { projectId: true, contractorId: true, assignedDate: true, startDate: true, endDate: true, costCents: true, setOnSchedule: true, subPayDays: { select: { date: true } } },
+      select: {
+        projectId: true,
+        contractorId: true,
+        assignedDate: true,
+        startDate: true,
+        endDate: true,
+        costCents: true,
+        setOnSchedule: true,
+        subPayDays: { select: { date: true } },
+      },
     }),
     prisma.changeOrderContractorAssignment.findMany({
-      select: { changeOrderId: true, contractorId: true, assignedDate: true, startDate: true, endDate: true, costCents: true, setOnSchedule: true, subPayDays: { select: { date: true } } },
+      select: {
+        changeOrderId: true,
+        contractorId: true,
+        assignedDate: true,
+        startDate: true,
+        endDate: true,
+        costCents: true,
+        setOnSchedule: true,
+        subPayDays: { select: { date: true } },
+      },
     }),
-    prisma.scheduleDayRemoval.findMany({ orderBy: { createdAt: "asc" }, include: { changeOrder: { select: { title: true } } } }),
+    prisma.scheduleDayRemoval.findMany({
+      orderBy: { createdAt: "asc" },
+      include: { changeOrder: { select: { title: true } } },
+    }),
     // Days marked complete on the schedule; the last year is plenty for any month on screen.
     prisma.scheduleDayCompletion.findMany({
       where: { date: { gte: new Date(Date.now() - 366 * 86_400_000) } },
-      select: { key: true, projectId: true, completedByName: true, createdAt: true },
+      select: {
+        key: true,
+        projectId: true,
+        completedByName: true,
+        createdAt: true,
+      },
     }),
     // Notes a property manager typed on their turnover request, shown on the unit's chip and card.
     prisma.propertyManagerRequest
-      .findMany({ where: { projectId: { not: null }, notes: { not: null } }, select: { projectId: true, notes: true } })
+      .findMany({
+        where: { projectId: { not: null }, notes: { not: null } },
+        select: { projectId: true, notes: true },
+      })
       .catch(() => []),
     // A supervisor only sees their own work. auth.uid is the Firebase UID (from
     // the session token), not the ErpUser.id that Project.supervisorUserId /
@@ -303,7 +401,12 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     // resolved here, alongside everything else.
     auth?.role === "SUPERVISOR"
       ? Promise.all([
-          auth.uid ? prisma.erpUser.findUnique({ where: { firebaseUid: auth.uid }, select: { id: true } }) : null,
+          auth.uid
+            ? prisma.erpUser.findUnique({
+                where: { firebaseUid: auth.uid },
+                select: { id: true },
+              })
+            : null,
           prisma.employee.findFirst({
             where: { email: { equals: auth.email, mode: "insensitive" } },
             select: { id: true, firstName: true, lastName: true },
@@ -317,37 +420,41 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   const removedDaysByChangeOrder = new Map<string, Set<string>>();
   for (const r of dayRemovalRows) {
     if (!r.changeOrderId) continue;
-    const set = removedDaysByChangeOrder.get(r.changeOrderId) ?? new Set<string>();
+    const set =
+      removedDaysByChangeOrder.get(r.changeOrderId) ?? new Set<string>();
     set.add(dayKey(r.date));
     removedDaysByChangeOrder.set(r.changeOrderId, set);
   }
   const holidays = makeHolidayHelpers(await loadCompanyHolidays());
 
-  const dayRemovals: ScheduleDayRemovalRow[] = dayRemovalRows.filter((r) => r.reason !== "MISTAKE").map((r) => ({
-    id: r.id,
-    projectId: r.projectId,
-    changeOrderId: r.changeOrderId,
-    changeOrderTitle: r.changeOrder?.title ?? null,
-    dateKey: dayKey(r.date),
-    reason: r.reason,
-    note: r.note,
-    coveredBy: r.coveredBy,
-    removedByName: r.removedByName,
-    removedAt: r.createdAt.toISOString(),
-    dayComment: r.dayComment,
-    dayInternalNote: r.dayInternalNote,
-  }));
+  const dayRemovals: ScheduleDayRemovalRow[] = dayRemovalRows
+    .filter((r) => r.reason !== "MISTAKE")
+    .map((r) => ({
+      id: r.id,
+      projectId: r.projectId,
+      changeOrderId: r.changeOrderId,
+      changeOrderTitle: r.changeOrder?.title ?? null,
+      dateKey: dayKey(r.date),
+      reason: r.reason,
+      note: r.note,
+      coveredBy: r.coveredBy,
+      removedByName: r.removedByName,
+      removedAt: r.createdAt.toISOString(),
+      dayComment: r.dayComment,
+      dayInternalNote: r.dayInternalNote,
+    }));
 
-  const workerAssignments: ScheduleWorkerAssignment[] = workerAssignmentRows.map((a) => ({
-    id: a.id,
-    projectId: a.projectId,
-    employeeId: a.employeeId,
-    contractorId: a.contractorId,
-    dateKey: dayKey(a.date),
-    seriesId: a.seriesId,
-    assignedSovItemId: a.assignedSovItemId,
-    assignedScopeItem: a.assignedScopeItem,
-  }));
+  const workerAssignments: ScheduleWorkerAssignment[] =
+    workerAssignmentRows.map((a) => ({
+      id: a.id,
+      projectId: a.projectId,
+      employeeId: a.employeeId,
+      contractorId: a.contractorId,
+      dateKey: dayKey(a.date),
+      seriesId: a.seriesId,
+      assignedSovItemId: a.assignedSovItemId,
+      assignedScopeItem: a.assignedScopeItem,
+    }));
 
   const employees = employeeRows.map((e) => ({
     id: e.id,
@@ -359,7 +466,10 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   // Pickers show an insurance warning next to the name, and adding them
   // asks for a confirm (warning only; scheduling isn't blocked). Calendar
   // labels keep the plain name.
-  const [subScores, subPortalSettings] = await Promise.all([subScoresLoad, subPortalSettingsLoad]);
+  const [subScores, subPortalSettings] = await Promise.all([
+    subScoresLoad,
+    subPortalSettingsLoad,
+  ]);
   const contractors = contractorRows.map((c) => {
     const w = insuranceWarning(c);
     return {
@@ -378,43 +488,63 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   // exists for that day (confirmed or planned-supervisor).
   const plannedWorkersByProject = new Map<string, Map<string, string[]>>();
   for (const a of workerAssignmentRows) {
-    const byDay = plannedWorkersByProject.get(a.projectId) ?? new Map<string, string[]>();
+    const byDay =
+      plannedWorkersByProject.get(a.projectId) ?? new Map<string, string[]>();
     const list = byDay.get(dayKey(a.date)) ?? [];
-    const name = a.employeeId ? employeeNameById.get(a.employeeId) : a.contractorId ? contractorNameById.get(a.contractorId) : null;
+    const name = a.employeeId
+      ? employeeNameById.get(a.employeeId)
+      : a.contractorId
+        ? contractorNameById.get(a.contractorId)
+        : null;
     if (name) list.push(name);
     byDay.set(dayKey(a.date), list);
     plannedWorkersByProject.set(a.projectId, byDay);
   }
 
   const dayCheckIns = await dayCheckInsLoad;
-  const dayAssignments: ScheduleDayAssignment[] = dayAssignmentRows.map((a) => ({
-    id: a.id,
-    projectId: a.projectId,
-    dateKey: dayKey(a.date),
-    supervisorUserId: a.supervisorUserId,
-    projectManagerUserId: a.projectManagerUserId,
-    supervisorContractorId: a.supervisorContractorId,
-    startTime: a.startTime,
-    endTime: a.endTime,
-    seriesId: a.seriesId,
-    sovItemIds: a.sovItems.map((s) => s.id),
-    scopeItems: a.scopeItems,
-    changeOrderIds: a.changeOrders.map((co) => co.id),
-    comment: a.comment,
-    internalNote: a.internalNote,
-    nextDayUpcharge: a.nextDayUpcharge,
-    requesterName: a.requesterName,
-    requesterEmail: a.requesterEmail,
-    subCrew: crewOf(a),
-    subCheckIn: a.supervisorContractorId ? (dayCheckIns.get(dayCheckInKey(`p:${a.projectId}`, dayKey(a.date), a.supervisorContractorId)) ?? null) : null,
-  }));
+  const dayAssignments: ScheduleDayAssignment[] = dayAssignmentRows.map(
+    (a) => ({
+      id: a.id,
+      projectId: a.projectId,
+      dateKey: dayKey(a.date),
+      supervisorUserId: a.supervisorUserId,
+      projectManagerUserId: a.projectManagerUserId,
+      supervisorContractorId: a.supervisorContractorId,
+      startTime: a.startTime,
+      endTime: a.endTime,
+      seriesId: a.seriesId,
+      sovItemIds: a.sovItems.map((s) => s.id),
+      scopeItems: a.scopeItems,
+      changeOrderIds: a.changeOrders.map((co) => co.id),
+      comment: a.comment,
+      dayNote: a.dayNote,
+      internalNote: a.internalNote,
+      externalNote: a.externalNote,
+      nextDayUpcharge: a.nextDayUpcharge,
+      requesterName: a.requesterName,
+      requesterEmail: a.requesterEmail,
+      subCrew: crewOf(a),
+      subCheckIn: a.supervisorContractorId
+        ? (dayCheckIns.get(
+            dayCheckInKey(
+              `p:${a.projectId}`,
+              dayKey(a.date),
+              a.supervisorContractorId,
+            ),
+          ) ?? null)
+        : null,
+    }),
+  );
 
   // Calendar day cells are driven by actual logged work, not a project's full
   // start/end span — a project spanning two weeks isn't worked every day.
   const workDayKeysByProject = new Map<string, Set<string>>();
   // Per-project, per-day breakdown of hours/workers — powers the richer
   // tooltip on confirmed calendar chips.
-  const laborSummaryByProject = new Map<string, Map<string, { hours: number; workers: Set<string> }>>();
+  const laborSummaryByProject = new Map<
+    string,
+    Map<string, { hours: number; workers: Set<string> }>
+  >();
   // Per-project, per-day list of individual LaborEntry rows (worker, hours,
   // clock-in, and what scope of work they logged) — powers the read-only
   // labor detail card. Kept separate from the aggregate above since a
@@ -437,21 +567,28 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     sovItemDescriptions: string[];
     contractorOnly?: boolean;
   };
-  const laborEntriesByProject = new Map<string, Map<string, LaborDetailEntry[]>>();
+  const laborEntriesByProject = new Map<
+    string,
+    Map<string, LaborDetailEntry[]>
+  >();
   for (const le of laborEntryRows) {
     const k = dayKey(le.workDate);
     const set = workDayKeysByProject.get(le.projectId) ?? new Set<string>();
     set.add(k);
     workDayKeysByProject.set(le.projectId, set);
 
-    const byDay = laborSummaryByProject.get(le.projectId) ?? new Map<string, { hours: number; workers: Set<string> }>();
+    const byDay =
+      laborSummaryByProject.get(le.projectId) ??
+      new Map<string, { hours: number; workers: Set<string> }>();
     const entry = byDay.get(k) ?? { hours: 0, workers: new Set<string>() };
     entry.hours += le.hours;
     if (le.workerName) entry.workers.add(le.workerName);
     byDay.set(k, entry);
     laborSummaryByProject.set(le.projectId, byDay);
 
-    const entriesByDay = laborEntriesByProject.get(le.projectId) ?? new Map<string, LaborDetailEntry[]>();
+    const entriesByDay =
+      laborEntriesByProject.get(le.projectId) ??
+      new Map<string, LaborDetailEntry[]>();
     const entries = entriesByDay.get(k) ?? [];
     entries.push({
       workerName: le.workerName,
@@ -478,13 +615,17 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       workDayKeysByProject.set(ca.projectId, set);
 
       if (!contractorName) continue;
-      const byDay = laborSummaryByProject.get(ca.projectId) ?? new Map<string, { hours: number; workers: Set<string> }>();
+      const byDay =
+        laborSummaryByProject.get(ca.projectId) ??
+        new Map<string, { hours: number; workers: Set<string> }>();
       const entry = byDay.get(k) ?? { hours: 0, workers: new Set<string>() };
       entry.workers.add(contractorName);
       byDay.set(k, entry);
       laborSummaryByProject.set(ca.projectId, byDay);
 
-      const entriesByDay = laborEntriesByProject.get(ca.projectId) ?? new Map<string, LaborDetailEntry[]>();
+      const entriesByDay =
+        laborEntriesByProject.get(ca.projectId) ??
+        new Map<string, LaborDetailEntry[]>();
       const entries = entriesByDay.get(k) ?? [];
       entries.push({
         workerName: contractorName,
@@ -502,14 +643,20 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   const workDayKeysByChangeOrder = new Map<string, Set<string>>();
   // Per-change-order, per-day breakdown of hours/workers — same tooltip data
   // as projects, sourced from ProjectChangeOrderLaborer instead of LaborEntry.
-  const laborSummaryByChangeOrder = new Map<string, Map<string, { hours: number; workers: Set<string> }>>();
+  const laborSummaryByChangeOrder = new Map<
+    string,
+    Map<string, { hours: number; workers: Set<string> }>
+  >();
   for (const cl of coLaborerRows) {
     const k = dayKey(cl.workDate);
-    const set = workDayKeysByChangeOrder.get(cl.changeOrderId) ?? new Set<string>();
+    const set =
+      workDayKeysByChangeOrder.get(cl.changeOrderId) ?? new Set<string>();
     set.add(k);
     workDayKeysByChangeOrder.set(cl.changeOrderId, set);
 
-    const byDay = laborSummaryByChangeOrder.get(cl.changeOrderId) ?? new Map<string, { hours: number; workers: Set<string> }>();
+    const byDay =
+      laborSummaryByChangeOrder.get(cl.changeOrderId) ??
+      new Map<string, { hours: number; workers: Set<string> }>();
     const entry = byDay.get(k) ?? { hours: 0, workers: new Set<string>() };
     entry.hours += cl.hours;
     if (cl.name) entry.workers.add(cl.name);
@@ -522,12 +669,15 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   for (const ca of coContractorAssignmentRows) {
     const contractorName = contractorNameById.get(ca.contractorId);
     for (const k of contractorWorkedDayKeys(ca, workedThroughKey)) {
-      const set = workDayKeysByChangeOrder.get(ca.changeOrderId) ?? new Set<string>();
+      const set =
+        workDayKeysByChangeOrder.get(ca.changeOrderId) ?? new Set<string>();
       set.add(k);
       workDayKeysByChangeOrder.set(ca.changeOrderId, set);
 
       if (!contractorName) continue;
-      const byDay = laborSummaryByChangeOrder.get(ca.changeOrderId) ?? new Map<string, { hours: number; workers: Set<string> }>();
+      const byDay =
+        laborSummaryByChangeOrder.get(ca.changeOrderId) ??
+        new Map<string, { hours: number; workers: Set<string> }>();
       const entry = byDay.get(k) ?? { hours: 0, workers: new Set<string>() };
       entry.workers.add(contractorName);
       byDay.set(k, entry);
@@ -555,7 +705,8 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   const ownPlannedDaysByChangeOrder = new Map<string, Set<string>>();
   for (const a of coDayAssignmentRows) {
     const k = dayKey(a.date);
-    const set = ownPlannedDaysByChangeOrder.get(a.changeOrderId) ?? new Set<string>();
+    const set =
+      ownPlannedDaysByChangeOrder.get(a.changeOrderId) ?? new Set<string>();
     set.add(k);
     ownPlannedDaysByChangeOrder.set(a.changeOrderId, set);
   }
@@ -564,7 +715,10 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   // "active change order means WIP" rule the rest of the ERP uses.
   const coStatusesByProject = new Map<string, { status: string }[]>();
   // Each CO's scheduled day span, so the Gantt bar can continue through it.
-  const coSpansByProject = new Map<string, ScheduleProject["changeOrderSpans"]>();
+  const coSpansByProject = new Map<
+    string,
+    ScheduleProject["changeOrderSpans"]
+  >();
   for (const co of changeOrderRows) {
     const list = coStatusesByProject.get(co.projectId) ?? [];
     list.push({ status: co.status });
@@ -572,14 +726,25 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     const start = co.startDate ?? co.requestedDate;
     if (!start) continue;
     const startKey = dayKey(start);
-    const endKey = co.endDate && dayKey(co.endDate) > startKey ? dayKey(co.endDate) : startKey;
+    const endKey =
+      co.endDate && dayKey(co.endDate) > startKey
+        ? dayKey(co.endDate)
+        : startKey;
     const spans = coSpansByProject.get(co.projectId) ?? [];
-    spans.push({ startKey, endKey, title: co.title, complete: coIsComplete(co.status) });
+    spans.push({
+      startKey,
+      endKey,
+      title: co.title,
+      complete: coIsComplete(co.status),
+    });
     coSpansByProject.set(co.projectId, spans);
   }
 
   // Open COs per project, for the day-assignment modal's CO picker.
-  const changeOrdersByProject = new Map<string, { id: string; title: string }[]>();
+  const changeOrdersByProject = new Map<
+    string,
+    { id: string; title: string }[]
+  >();
   for (const co of changeOrderRows) {
     const list = changeOrdersByProject.get(co.projectId) ?? [];
     list.push({ id: co.id, title: co.title });
@@ -588,20 +753,38 @@ export default async function SchedulePage({ searchParams }: PageProps) {
 
   // The same visit pay and Contractors tab pay as projects get below, for a CO's own days.
   const coSubPayByCo = new Map<string, Record<string, number>>();
-  const coSubPayTabLinesByCo = new Map<string, Record<string, { from: string; to: string; cents: number }[]>>();
+  const coSubPayTabLinesByCo = new Map<
+    string,
+    Record<string, { from: string; to: string; cents: number }[]>
+  >();
   if (showSovPrices) {
     for (const a of coDayAssignmentRows) {
       const line = a.subPayAssignment;
-      if (!line || line.costCents == null || line.contractorId !== a.supervisorContractorId) continue;
-      coSubPayByCo.set(a.changeOrderId, { ...coSubPayByCo.get(a.changeOrderId), [`${line.contractorId}:${dayKey(a.date)}`]: line.costCents });
+      if (
+        !line ||
+        line.costCents == null ||
+        line.contractorId !== a.supervisorContractorId
+      )
+        continue;
+      coSubPayByCo.set(a.changeOrderId, {
+        ...coSubPayByCo.get(a.changeOrderId),
+        [`${line.contractorId}:${dayKey(a.date)}`]: line.costCents,
+      });
     }
     for (const ca of coContractorAssignmentRows) {
       if (ca.costCents == null || ca.setOnSchedule) continue;
       const from = ca.startDate ?? ca.assignedDate ?? ca.endDate;
       if (!from) continue;
       const prev = coSubPayTabLinesByCo.get(ca.changeOrderId) ?? {};
-      const span = { from: dayKey(from), to: dayKey(ca.endDate ?? from), cents: ca.costCents };
-      coSubPayTabLinesByCo.set(ca.changeOrderId, { ...prev, [ca.contractorId]: [...(prev[ca.contractorId] ?? []), span] });
+      const span = {
+        from: dayKey(from),
+        to: dayKey(ca.endDate ?? from),
+        cents: ca.costCents,
+      };
+      coSubPayTabLinesByCo.set(ca.changeOrderId, {
+        ...prev,
+        [ca.contractorId]: [...(prev[ca.contractorId] ?? []), span],
+      });
     }
   }
 
@@ -622,12 +805,21 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       // finished COs: their days are what was actually worked.
       const rangeDayKeys =
         scheduledDateKey && scheduledEndDateKey && !coIsComplete(co.status)
-          ? coRangeDayKeys(scheduledDateKey, scheduledEndDateKey, (k) => !!holidays.holidayOn(k), removedDaysByChangeOrder.get(co.id)).filter((k) => !days.has(k))
+          ? coRangeDayKeys(
+              scheduledDateKey,
+              scheduledEndDateKey,
+              (k) => !!holidays.holidayOn(k),
+              removedDaysByChangeOrder.get(co.id),
+            ).filter((k) => !days.has(k))
           : [];
       for (const k of rangeDayKeys) days.add(k);
-      const laborByDay: Record<string, { hours: number; workers: string[] }> = {};
+      const laborByDay: Record<string, { hours: number; workers: string[] }> =
+        {};
       for (const [k, entry] of laborSummaryByChangeOrder.get(co.id) ?? []) {
-        laborByDay[k] = { hours: entry.hours, workers: Array.from(entry.workers) };
+        laborByDay[k] = {
+          hours: entry.hours,
+          workers: Array.from(entry.workers),
+        };
       }
       return {
         id: co.id,
@@ -637,7 +829,8 @@ export default async function SchedulePage({ searchParams }: PageProps) {
         workDayKeys: Array.from(days),
         laborByDay,
         scheduledDateKey,
-        scheduledEndDateKey: scheduledEndDateKey !== scheduledDateKey ? scheduledEndDateKey : null,
+        scheduledEndDateKey:
+          scheduledEndDateKey !== scheduledDateKey ? scheduledEndDateKey : null,
         rangeDayKeys,
         supervisorUserId: co.supervisorUserId,
         contractValueCents: showSovPrices ? co.contractValueCents : null,
@@ -647,28 +840,41 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     })
     .filter((co) => co.workDayKeys.length > 0);
 
-  const coDayAssignments: ScheduleCoDayAssignment[] = coDayAssignmentRows.map((a) => ({
-    id: a.id,
-    changeOrderId: a.changeOrderId,
-    dateKey: dayKey(a.date),
-    supervisorUserId: a.supervisorUserId,
-    projectManagerUserId: a.projectManagerUserId,
-    supervisorContractorId: a.supervisorContractorId,
-    startTime: a.startTime,
-    endTime: a.endTime,
-    comment: a.comment,
-    internalNote: a.internalNote,
-    subCrew: crewOf(a),
-    subCheckIn: a.supervisorContractorId ? (dayCheckIns.get(dayCheckInKey(`co:${a.changeOrderId}`, dayKey(a.date), a.supervisorContractorId)) ?? null) : null,
-  }));
+  const coDayAssignments: ScheduleCoDayAssignment[] = coDayAssignmentRows.map(
+    (a) => ({
+      id: a.id,
+      changeOrderId: a.changeOrderId,
+      dateKey: dayKey(a.date),
+      supervisorUserId: a.supervisorUserId,
+      projectManagerUserId: a.projectManagerUserId,
+      supervisorContractorId: a.supervisorContractorId,
+      startTime: a.startTime,
+      endTime: a.endTime,
+      comment: a.comment,
+      dayNote: a.dayNote,
+      internalNote: a.internalNote,
+      externalNote: a.externalNote,
+      subCrew: crewOf(a),
+      subCheckIn: a.supervisorContractorId
+        ? (dayCheckIns.get(
+            dayCheckInKey(
+              `co:${a.changeOrderId}`,
+              dayKey(a.date),
+              a.supervisorContractorId,
+            ),
+          ) ?? null)
+        : null,
+    }),
+  );
 
-  const coWorkerAssignments: ScheduleCoWorkerAssignment[] = coWorkerAssignmentRows.map((a) => ({
-    id: a.id,
-    changeOrderId: a.changeOrderId,
-    employeeId: a.employeeId,
-    contractorId: a.contractorId,
-    dateKey: dayKey(a.date),
-  }));
+  const coWorkerAssignments: ScheduleCoWorkerAssignment[] =
+    coWorkerAssignmentRows.map((a) => ({
+      id: a.id,
+      changeOrderId: a.changeOrderId,
+      employeeId: a.employeeId,
+      contractorId: a.contractorId,
+      dateKey: dayKey(a.date),
+    }));
 
   const sovRequests: ScheduleSovRequest[] = sovRequestRows.map((r) => ({
     id: r.id,
@@ -683,73 +889,129 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   // Who could have asked for a day, for the day card's Requested by picker:
   // anyone already set on a day, portal change order requesters, and contacts
   // with an email. Loaded together with the names above.
-  const scheduleErpEmails = [...supervisorUsers, ...projectManagerUsers].map((u) => u.email);
+  const scheduleErpEmails = [...supervisorUsers, ...projectManagerUsers].map(
+    (u) => u.email,
+  );
   const projectIds = projectRows.map((r) => r.id);
   const [scheduleEmployees, contactRows, coRequesterRows] = await Promise.all([
     prisma.employee.findMany({
       where: { email: { in: scheduleErpEmails, mode: "insensitive" } },
       select: { id: true, email: true, firstName: true, lastName: true },
     }),
-    prisma.projectContact.findMany({ where: { projectId: { in: projectIds }, email: { not: null } }, select: { projectId: true, fullName: true, email: true } }),
-    prisma.projectChangeOrder.findMany({ where: { projectId: { in: projectIds }, requestedBy: { contains: "@" } }, select: { projectId: true, requestedBy: true } }),
+    prisma.projectContact.findMany({
+      where: { projectId: { in: projectIds }, email: { not: null } },
+      select: { projectId: true, fullName: true, email: true },
+    }),
+    prisma.projectChangeOrder.findMany({
+      where: { projectId: { in: projectIds }, requestedBy: { contains: "@" } },
+      select: { projectId: true, requestedBy: true },
+    }),
   ]);
   const employeeNameByEmail = new Map(
     scheduleEmployees
       .filter((e): e is typeof e & { email: string } => e.email != null)
-      .map((e) => [e.email.toLowerCase(), `${e.firstName} ${e.lastName}`.trim()]),
+      .map((e) => [
+        e.email.toLowerCase(),
+        `${e.firstName} ${e.lastName}`.trim(),
+      ]),
   );
   const supervisors = supervisorUsers.map((u) => ({
     id: u.id,
-    displayName: employeeNameByEmail.get(u.email.toLowerCase()) || u.email.split("@")[0]!,
+    displayName:
+      employeeNameByEmail.get(u.email.toLowerCase()) || u.email.split("@")[0]!,
   }));
   const projectManagers = projectManagerUsers.map((u) => ({
     id: u.id,
-    displayName: employeeNameByEmail.get(u.email.toLowerCase()) || u.email.split("@")[0]!,
+    displayName:
+      employeeNameByEmail.get(u.email.toLowerCase()) || u.email.split("@")[0]!,
     pickable: u.role === "PROJECT_MANAGER",
   }));
 
-  const requestNotesByProject = new Map(requestNoteRows.map((r) => [r.projectId!, r.notes!.trim()]));
+  const requestNotesByProject = new Map(
+    requestNoteRows.map((r) => [r.projectId!, r.notes!.trim()]),
+  );
 
-  const requesterOptionsByProject = new Map<string, Map<string, { name: string; email: string }>>();
-  const addRequesterOption = (projectId: string, name: string | null, email: string | null) => {
-    const r = email ? parseRequester(name && !email.includes("<") ? `${name} <${email}>` : email) : null;
+  const requesterOptionsByProject = new Map<
+    string,
+    Map<string, { name: string; email: string }>
+  >();
+  const addRequesterOption = (
+    projectId: string,
+    name: string | null,
+    email: string | null,
+  ) => {
+    const r = email
+      ? parseRequester(
+          name && !email.includes("<") ? `${name} <${email}>` : email,
+        )
+      : null;
     if (!r) return;
     const m = requesterOptionsByProject.get(projectId) ?? new Map();
     if (!m.has(r.email.toLowerCase())) m.set(r.email.toLowerCase(), r);
     requesterOptionsByProject.set(projectId, m);
   };
-  for (const a of dayAssignmentRows) addRequesterOption(a.projectId, a.requesterName, a.requesterEmail);
-  for (const c of coRequesterRows) addRequesterOption(c.projectId, null, c.requestedBy);
-  for (const c of contactRows) addRequesterOption(c.projectId, c.fullName, c.email);
+  for (const a of dayAssignmentRows)
+    addRequesterOption(a.projectId, a.requesterName, a.requesterEmail);
+  for (const c of coRequesterRows)
+    addRequesterOption(c.projectId, null, c.requestedBy);
+  for (const c of contactRows)
+    addRequesterOption(c.projectId, c.fullName, c.email);
 
   // Visit pay set on the calendar, per day of the visit, and pay entered in
   // the Contractors tab with the days it covers (see subPay.ts). Prices-only roles.
   const subPayByProject = new Map<string, Record<string, number>>();
-  const subPayTabLinesByProject = new Map<string, Record<string, { from: string; to: string; cents: number }[]>>();
+  const subPayTabLinesByProject = new Map<
+    string,
+    Record<string, { from: string; to: string; cents: number }[]>
+  >();
   if (showSovPrices) {
     for (const a of dayAssignmentRows) {
       const line = a.subPayAssignment;
-      if (!line || line.costCents == null || line.contractorId !== a.supervisorContractorId) continue;
-      subPayByProject.set(a.projectId, { ...subPayByProject.get(a.projectId), [`${line.contractorId}:${dayKey(a.date)}`]: line.costCents });
+      if (
+        !line ||
+        line.costCents == null ||
+        line.contractorId !== a.supervisorContractorId
+      )
+        continue;
+      subPayByProject.set(a.projectId, {
+        ...subPayByProject.get(a.projectId),
+        [`${line.contractorId}:${dayKey(a.date)}`]: line.costCents,
+      });
     }
     for (const ca of contractorAssignmentRows) {
       if (!ca.projectId || ca.costCents == null || ca.setOnSchedule) continue;
       const from = ca.startDate ?? ca.assignedDate ?? ca.endDate;
       if (!from) continue;
       const prev = subPayTabLinesByProject.get(ca.projectId) ?? {};
-      const span = { from: dayKey(from), to: dayKey(ca.endDate ?? from), cents: ca.costCents };
-      subPayTabLinesByProject.set(ca.projectId, { ...prev, [ca.contractorId]: [...(prev[ca.contractorId] ?? []), span] });
+      const span = {
+        from: dayKey(from),
+        to: dayKey(ca.endDate ?? from),
+        cents: ca.costCents,
+      };
+      subPayTabLinesByProject.set(ca.projectId, {
+        ...prev,
+        [ca.contractorId]: [...(prev[ca.contractorId] ?? []), span],
+      });
     }
   }
 
   const projects: ScheduleProject[] = projectRows.map((r) => {
     const laborByDay: Record<string, { hours: number; workers: string[] }> = {};
     for (const [k, entry] of laborSummaryByProject.get(r.id) ?? []) {
-      laborByDay[k] = { hours: entry.hours, workers: Array.from(entry.workers) };
+      laborByDay[k] = {
+        hours: entry.hours,
+        workers: Array.from(entry.workers),
+      };
     }
     const laborEntriesByDay: Record<
       string,
-      { workerName: string; hours: number; clockIn: string | null; taskDescription: string | null; sovItemDescriptions: string[] }[]
+      {
+        workerName: string;
+        hours: number;
+        clockIn: string | null;
+        taskDescription: string | null;
+        sovItemDescriptions: string[];
+      }[]
     > = {};
     for (const [k, entries] of laborEntriesByProject.get(r.id) ?? []) {
       laborEntriesByDay[k] = entries;
@@ -768,7 +1030,9 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       createdAt: r.createdAt.toISOString(),
       percentDone: r.percentDone,
       supervisorUserId: r.supervisorUserId,
-      hasActiveChangeOrder: hasActiveChangeOrder(coStatusesByProject.get(r.id) ?? []),
+      hasActiveChangeOrder: hasActiveChangeOrder(
+        coStatusesByProject.get(r.id) ?? [],
+      ),
       changeOrderSpans: coSpansByProject.get(r.id) ?? [],
       workDayKeys: Array.from(workDayKeysByProject.get(r.id) ?? []),
       laborByDay,
@@ -782,19 +1046,28 @@ export default async function SchedulePage({ searchParams }: PageProps) {
         completed: s.completed,
         scheduledValueCents: showSovPrices ? s.scheduledValueCents : null,
       })),
-      contractedScopeItems: r.turnoverRequest ? contractedTurnoverScope(r.turnoverRequest) : null,
+      contractedScopeItems: r.turnoverRequest
+        ? contractedTurnoverScope(r.turnoverRequest)
+        : null,
       otherScopeDescription: r.turnoverRequest?.otherDescription ?? null,
       requestNotes: requestNotesByProject.get(r.id) || null,
-      requesterOptions: [...(requesterOptionsByProject.get(r.id)?.values() ?? [])],
+      requesterOptions: [
+        ...(requesterOptionsByProject.get(r.id)?.values() ?? []),
+      ],
       contractValueCents: showSovPrices ? r.contractValueCents : null,
       subPayByDay: subPayByProject.get(r.id) ?? {},
       subPayTabLines: subPayTabLinesByProject.get(r.id) ?? {},
-      completedScopeItems: r.turnoverRequest ? parseCompletedScopeItems(r.turnoverRequest.completedScopeItems) : [],
+      completedScopeItems: r.turnoverRequest
+        ? parseCompletedScopeItems(r.turnoverRequest.completedScopeItems)
+        : [],
       changeOrders: changeOrdersByProject.get(r.id) ?? [],
       buildingId: r.turnoverRequest?.buildingId ?? null,
       buildingName: r.turnoverRequest?.building?.name ?? null,
       // Voided in billing: every day of it is drawn gray with a VOID tag
-      voidReason: normalizeBillingStatus(r.billingStatus) === "VOIDED" ? (r.voidReason || "No reason given") : null,
+      voidReason:
+        normalizeBillingStatus(r.billingStatus) === "VOIDED"
+          ? r.voidReason || "No reason given"
+          : null,
     };
   });
 
@@ -812,21 +1085,27 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     // Looked up with the main batch above.
     const [supervisorErpUser, supervisorEmployee] = supervisorSelf;
     const supervisorFullName = supervisorEmployee
-      ? `${supervisorEmployee.firstName} ${supervisorEmployee.lastName}`.trim().toLowerCase()
+      ? `${supervisorEmployee.firstName} ${supervisorEmployee.lastName}`
+          .trim()
+          .toLowerCase()
       : null;
 
     const allowedProjectIds = new Set<string>();
     if (supervisorErpUser) {
       for (const p of projects) {
-        if (p.supervisorUserId === supervisorErpUser.id) allowedProjectIds.add(p.id);
+        if (p.supervisorUserId === supervisorErpUser.id)
+          allowedProjectIds.add(p.id);
       }
       for (const a of dayAssignments) {
-        if (a.supervisorUserId === supervisorErpUser.id) allowedProjectIds.add(a.projectId);
+        if (a.supervisorUserId === supervisorErpUser.id)
+          allowedProjectIds.add(a.projectId);
       }
       // Same rule for a CO's own day assignment — being assigned to just
       // the CO (not the parent project) still surfaces that project on the
       // supervisor's calendar.
-      const projectIdByChangeOrderId = new Map(changeOrders.map((co) => [co.id, co.projectId]));
+      const projectIdByChangeOrderId = new Map(
+        changeOrders.map((co) => [co.id, co.projectId]),
+      );
       for (const a of coDayAssignments) {
         if (a.supervisorUserId !== supervisorErpUser.id) continue;
         const pid = projectIdByChangeOrderId.get(a.changeOrderId);
@@ -834,19 +1113,36 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       }
     }
     for (const le of laborEntryRows) {
-      const matchesEmployee = supervisorEmployee != null && le.employeeId === supervisorEmployee.id;
-      const matchesName = supervisorFullName != null && le.workerName.trim().toLowerCase() === supervisorFullName;
+      const matchesEmployee =
+        supervisorEmployee != null && le.employeeId === supervisorEmployee.id;
+      const matchesName =
+        supervisorFullName != null &&
+        le.workerName.trim().toLowerCase() === supervisorFullName;
       if (matchesEmployee || matchesName) allowedProjectIds.add(le.projectId);
     }
 
     visibleProjects = projects.filter((p) => allowedProjectIds.has(p.id));
-    visibleChangeOrders = changeOrders.filter((co) => allowedProjectIds.has(co.projectId));
-    visibleSovRequests = sovRequests.filter((r) => allowedProjectIds.has(r.projectId));
-    visibleDayAssignments = dayAssignments.filter((a) => allowedProjectIds.has(a.projectId));
-    visibleWorkerAssignments = workerAssignments.filter((a) => allowedProjectIds.has(a.projectId));
-    const visibleChangeOrderIds = new Set(visibleChangeOrders.map((co) => co.id));
-    visibleCoDayAssignments = coDayAssignments.filter((a) => visibleChangeOrderIds.has(a.changeOrderId));
-    visibleCoWorkerAssignments = coWorkerAssignments.filter((a) => visibleChangeOrderIds.has(a.changeOrderId));
+    visibleChangeOrders = changeOrders.filter((co) =>
+      allowedProjectIds.has(co.projectId),
+    );
+    visibleSovRequests = sovRequests.filter((r) =>
+      allowedProjectIds.has(r.projectId),
+    );
+    visibleDayAssignments = dayAssignments.filter((a) =>
+      allowedProjectIds.has(a.projectId),
+    );
+    visibleWorkerAssignments = workerAssignments.filter((a) =>
+      allowedProjectIds.has(a.projectId),
+    );
+    const visibleChangeOrderIds = new Set(
+      visibleChangeOrders.map((co) => co.id),
+    );
+    visibleCoDayAssignments = coDayAssignments.filter((a) =>
+      visibleChangeOrderIds.has(a.changeOrderId),
+    );
+    visibleCoWorkerAssignments = coWorkerAssignments.filter((a) =>
+      visibleChangeOrderIds.has(a.changeOrderId),
+    );
   }
 
   if (calendar === "master") {
@@ -875,7 +1171,10 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       <div className="space-y-6">
         <h1 className="text-2xl font-semibold text-gray-900">Schedule</h1>
         <ScheduleCalendarTabs active="master" showManagement={showManagement} />
-        <MasterCalendar projects={masterProjects} showManagement={showManagement} />
+        <MasterCalendar
+          projects={masterProjects}
+          showManagement={showManagement}
+        />
       </div>
     );
   }
@@ -887,22 +1186,43 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   // record, then by name.
   const crewFromKey = dayKey(addDays(todayEasternAsUtcMidnight(), -28));
   const visibleProjectIds = new Set(visibleProjects.map((p) => p.id));
-  const projectIdByChangeOrder = new Map(changeOrderRows.map((co) => [co.id, co.projectId]));
+  const projectIdByChangeOrder = new Map(
+    changeOrderRows.map((co) => [co.id, co.projectId]),
+  );
   const crew = createCrewCollector();
   const employeeIdByEmail = new Map(
-    scheduleEmployees.filter((e) => e.email).map((e) => [e.email!.toLowerCase(), e.id]),
+    scheduleEmployees
+      .filter((e) => e.email)
+      .map((e) => [e.email!.toLowerCase(), e.id]),
   );
   const supervisorKeyByUserId = new Map<string, string>();
-  for (const e of employees) crew.person(`e:${e.id}`, e.displayName, "EMPLOYEE");
-  for (const c of contractorRows) crew.person(`c:${c.id}`, c.name, "CONTRACTOR");
+  for (const e of employees)
+    crew.person(`e:${e.id}`, e.displayName, "EMPLOYEE");
+  for (const c of contractorRows)
+    crew.person(`c:${c.id}`, c.name, "CONTRACTOR");
   for (const u of supervisorUsers) {
     const empId = employeeIdByEmail.get(u.email.toLowerCase());
     const key = empId ? `e:${empId}` : `u:${u.id}`;
     supervisorKeyByUserId.set(u.id, key);
-    crew.person(key, supervisors.find((s) => s.id === u.id)?.displayName ?? u.email, "SUPERVISOR");
+    crew.person(
+      key,
+      supervisors.find((s) => s.id === u.id)?.displayName ?? u.email,
+      "SUPERVISOR",
+    );
   }
-  const addDay = (key: string | null | undefined, projectId: string | null | undefined, k: string, logged: boolean) => {
-    if (!key || !projectId || k < crewFromKey || !visibleProjectIds.has(projectId)) return;
+  const addDay = (
+    key: string | null | undefined,
+    projectId: string | null | undefined,
+    k: string,
+    logged: boolean,
+  ) => {
+    if (
+      !key ||
+      !projectId ||
+      k < crewFromKey ||
+      !visibleProjectIds.has(projectId)
+    )
+      return;
     crew.add(key, projectId, k, logged);
   };
   for (const le of laborEntryRows) {
@@ -912,44 +1232,106 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     addDay(key, le.projectId, dayKey(le.workDate), true);
   }
   for (const ca of contractorAssignmentRows) {
-    for (const k of contractorWorkedDayKeys(ca, workedThroughKey)) addDay(`c:${ca.contractorId}`, ca.projectId, k, true);
+    for (const k of contractorWorkedDayKeys(ca, workedThroughKey))
+      addDay(`c:${ca.contractorId}`, ca.projectId, k, true);
   }
   for (const ca of coContractorAssignmentRows) {
     const pid = projectIdByChangeOrder.get(ca.changeOrderId);
-    for (const k of contractorWorkedDayKeys(ca, workedThroughKey)) addDay(`c:${ca.contractorId}`, pid, k, true);
+    for (const k of contractorWorkedDayKeys(ca, workedThroughKey))
+      addDay(`c:${ca.contractorId}`, pid, k, true);
   }
-  for (const cl of coLaborerRows) addDay(crew.keyForName(cl.name), projectIdByChangeOrder.get(cl.changeOrderId), dayKey(cl.workDate), true);
+  for (const cl of coLaborerRows)
+    addDay(
+      crew.keyForName(cl.name),
+      projectIdByChangeOrder.get(cl.changeOrderId),
+      dayKey(cl.workDate),
+      true,
+    );
   for (const a of workerAssignmentRows) {
-    addDay(a.employeeId ? `e:${a.employeeId}` : a.contractorId ? `c:${a.contractorId}` : null, a.projectId, dayKey(a.date), false);
+    addDay(
+      a.employeeId
+        ? `e:${a.employeeId}`
+        : a.contractorId
+          ? `c:${a.contractorId}`
+          : null,
+      a.projectId,
+      dayKey(a.date),
+      false,
+    );
   }
   for (const a of coWorkerAssignmentRows) {
     const pid = projectIdByChangeOrder.get(a.changeOrderId);
-    addDay(a.employeeId ? `e:${a.employeeId}` : a.contractorId ? `c:${a.contractorId}` : null, pid, dayKey(a.date), false);
+    addDay(
+      a.employeeId
+        ? `e:${a.employeeId}`
+        : a.contractorId
+          ? `c:${a.contractorId}`
+          : null,
+      pid,
+      dayKey(a.date),
+      false,
+    );
   }
   for (const a of dayAssignmentRows) {
-    if (a.supervisorUserId) addDay(supervisorKeyByUserId.get(a.supervisorUserId), a.projectId, dayKey(a.date), false);
-    if (a.supervisorContractorId) addDay(`c:${a.supervisorContractorId}`, a.projectId, dayKey(a.date), false);
+    if (a.supervisorUserId)
+      addDay(
+        supervisorKeyByUserId.get(a.supervisorUserId),
+        a.projectId,
+        dayKey(a.date),
+        false,
+      );
+    if (a.supervisorContractorId)
+      addDay(
+        `c:${a.supervisorContractorId}`,
+        a.projectId,
+        dayKey(a.date),
+        false,
+      );
   }
   for (const a of coDayAssignmentRows) {
     const pid = projectIdByChangeOrder.get(a.changeOrderId);
-    if (a.supervisorUserId) addDay(supervisorKeyByUserId.get(a.supervisorUserId), pid, dayKey(a.date), false);
-    if (a.supervisorContractorId) addDay(`c:${a.supervisorContractorId}`, pid, dayKey(a.date), false);
+    if (a.supervisorUserId)
+      addDay(
+        supervisorKeyByUserId.get(a.supervisorUserId),
+        pid,
+        dayKey(a.date),
+        false,
+      );
+    if (a.supervisorContractorId)
+      addDay(`c:${a.supervisorContractorId}`, pid, dayKey(a.date), false);
+  }
+
+  if (!canViewInternalScheduleNotes(auth?.role ?? "EMPLOYEE")) {
+    visibleDayAssignments = visibleDayAssignments.map((assignment) => ({
+      ...assignment,
+      internalNote: null,
+    }));
+    visibleCoDayAssignments = visibleCoDayAssignments.map((assignment) => ({
+      ...assignment,
+      internalNote: null,
+    }));
   }
 
   // Confirm / Can't make it answers for everyone on the visible days (scheduleConfirmations.ts).
   const answerUids = [
     ...visibleDayAssignments.flatMap((a) => [
       ...(a.supervisorUserId ? [answerUid.day(a.id)] : []),
-      ...(a.supervisorContractorId ? [answerUid.daySub(a.id, a.supervisorContractorId)] : []),
+      ...(a.supervisorContractorId
+        ? [answerUid.daySub(a.id, a.supervisorContractorId)]
+        : []),
     ]),
     ...visibleWorkerAssignments.map((w) => answerUid.worker(w.id)),
     ...visibleCoDayAssignments.flatMap((a) => [
       ...(a.supervisorUserId ? [answerUid.coDay(a.id)] : []),
-      ...(a.supervisorContractorId ? [answerUid.coDaySub(a.id, a.supervisorContractorId)] : []),
+      ...(a.supervisorContractorId
+        ? [answerUid.coDaySub(a.id, a.supervisorContractorId)]
+        : []),
     ]),
     ...visibleCoWorkerAssignments.map((w) => answerUid.coWorker(w.id)),
   ];
-  const answers: Answers = Object.fromEntries(await statusesByUid(answerUids).catch(() => new Map()));
+  const answers: Answers = Object.fromEntries(
+    await statusesByUid(answerUids).catch(() => new Map()),
+  );
 
   return (
     <div className="space-y-8">
@@ -962,29 +1344,43 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       <ScheduleCalendarTabs active="projects" showManagement={showManagement} />
 
       {/* Project Schedule */}
-      <SubStaffProvider canWaivePhotos={isPmLevel(auth?.role)} offerAnswerHours={subPortalSettings.offerAnswerHours}>
-      <SchedulePlanner
-        answers={answers}
-        projects={visibleProjects}
-        supervisors={supervisors}
-        projectManagers={projectManagers}
-        changeOrders={visibleChangeOrders}
-        sovRequests={visibleSovRequests}
-        initialDayAssignments={visibleDayAssignments}
-        canFilterBySupervisor={canFilterBySupervisor}
-        employees={employees}
-        contractors={contractors}
-        initialWorkerAssignments={visibleWorkerAssignments}
-        initialCoDayAssignments={visibleCoDayAssignments}
-        initialCoWorkerAssignments={visibleCoWorkerAssignments}
-        canSetSubPay={canSetSubPay}
-        initialDayRemovals={dayRemovals.filter((r) => visibleProjects.some((p) => p.id === r.projectId))}
-        initialDayCompletions={dayCompletionRows
-          .filter((c) => visibleProjects.some((p) => p.id === c.projectId))
-          .map((c) => ({ key: c.key, completedByName: c.completedByName, completedAt: c.createdAt.toISOString() }))}
-        canMarkDayComplete={canMarkScheduleDayComplete(auth?.role ?? "EMPLOYEE")}
-        canAssign={canAssignSchedule(auth?.role ?? "EMPLOYEE")}
-      />
+      <SubStaffProvider
+        canWaivePhotos={isPmLevel(auth?.role)}
+        offerAnswerHours={subPortalSettings.offerAnswerHours}
+      >
+        <SchedulePlanner
+          answers={answers}
+          projects={visibleProjects}
+          supervisors={supervisors}
+          projectManagers={projectManagers}
+          changeOrders={visibleChangeOrders}
+          sovRequests={visibleSovRequests}
+          initialDayAssignments={visibleDayAssignments}
+          canFilterBySupervisor={canFilterBySupervisor}
+          employees={employees}
+          contractors={contractors}
+          initialWorkerAssignments={visibleWorkerAssignments}
+          initialCoDayAssignments={visibleCoDayAssignments}
+          initialCoWorkerAssignments={visibleCoWorkerAssignments}
+          canSetSubPay={canSetSubPay}
+          initialDayRemovals={dayRemovals.filter((r) =>
+            visibleProjects.some((p) => p.id === r.projectId),
+          )}
+          initialDayCompletions={dayCompletionRows
+            .filter((c) => visibleProjects.some((p) => p.id === c.projectId))
+            .map((c) => ({
+              key: c.key,
+              completedByName: c.completedByName,
+              completedAt: c.createdAt.toISOString(),
+            }))}
+          canMarkDayComplete={canMarkScheduleDayComplete(
+            auth?.role ?? "EMPLOYEE",
+          )}
+          canAssign={canAssignSchedule(auth?.role ?? "EMPLOYEE")}
+          canViewInternalNotes={canViewInternalScheduleNotes(
+            auth?.role ?? "EMPLOYEE",
+          )}
+        />
       </SubStaffProvider>
 
       <ProjectGantt
@@ -992,7 +1388,10 @@ export default async function SchedulePage({ searchParams }: PageProps) {
         dayAssignments={visibleDayAssignments}
         workerAssignments={visibleWorkerAssignments}
         supervisors={supervisors}
-        contractors={contractorRows.map((c) => ({ id: c.id, displayName: c.name }))}
+        contractors={contractorRows.map((c) => ({
+          id: c.id,
+          displayName: c.name,
+        }))}
         crew={crew.result()}
         canReschedule={canRescheduleOnTimeline(auth?.role ?? "EMPLOYEE")}
       />

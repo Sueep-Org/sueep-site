@@ -270,6 +270,9 @@ export type ScheduleCoDayAssignment = {
   comment: string | null;
   /** Staff-only note, never sent in invites. */
   internalNote: string | null;
+  /** Independent Day/External notes; legacy comment is not used as a fallback. */
+  dayNote: string | null;
+  externalNote: string | null;
   /** The crew the sub running this day said they're bringing (see subCrew.ts) */
   subCrew?: { count: number; names: string[] } | null;
   /** The sub running this day checking in and out from their portal (see subCheckIns.ts) */
@@ -337,6 +340,9 @@ export type ScheduleDayAssignment = {
   comment: string | null;
   /** Staff-only note, never sent in invites. */
   internalNote: string | null;
+  /** Independent Day/External notes; legacy comment is not used as a fallback. */
+  dayNote: string | null;
+  externalNote: string | null;
   /** A project manager asked for it today or tomorrow: assigning an SOV line or change order adds the surcharge (nextDaySurcharge.ts). */
   nextDayUpcharge?: boolean;
   /** The client who asked for this day, emailed once everyone confirms (see scheduleRequester.ts) */

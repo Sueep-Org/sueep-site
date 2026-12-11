@@ -45,6 +45,7 @@ export type PmUnit = {
   /** Requests only: other work staff still need to price */
   hasUnpricedWork: boolean;
   notes: string | null;
+  externalScheduleNotes: string[];
   declineReason: string | null;
   /** Units only: a cancel or new date waiting on staff */
   pendingChange: { id: string; kind: "CANCEL" | "RESCHEDULE"; newStart: string | null } | null;
@@ -140,6 +141,7 @@ export async function loadPropertyManagerCalendar(managerId: string): Promise<{
     priceCents: r.estimateCents,
     hasUnpricedWork: r.otherWork,
     notes: r.notes,
+    externalScheduleNotes: [],
     declineReason: r.declineReason,
     pendingChange: null,
   }));
@@ -180,7 +182,8 @@ export async function loadUnitsForBuildings(buildingIds: string[]): Promise<PmUn
       projectDate: true,
       projectEndDate: true,
       contractValueCents: true,
-      dayAssignments: { select: { date: true }, orderBy: { date: "asc" } },
+      dayAssignments: { select: { date: true, externalNote: true }, orderBy: { date: "asc" } },
+      changeOrders: { select: { coDayAssignments: { select: { date: true, externalNote: true }, orderBy: { date: "asc" } } } },
       turnoverRequest: {
         select: {
           unitNumber: true,
@@ -232,6 +235,10 @@ export async function loadUnitsForBuildings(buildingIds: string[]): Promise<PmUn
         priceCents: tr.approvedPriceCents ?? tr.priceCents ?? p.contractValueCents ?? null,
         hasUnpricedWork: false,
         notes: null,
+        externalScheduleNotes: [...new Set([
+          ...p.dayAssignments.map((d) => d.externalNote?.trim()).filter((n): n is string => !!n),
+          ...p.changeOrders.flatMap((co) => co.coDayAssignments.map((d) => d.externalNote?.trim())).filter((n): n is string => !!n),
+        ])],
         declineReason: null,
         pendingChange: null,
       },

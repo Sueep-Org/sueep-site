@@ -5,7 +5,7 @@ import { dayKey } from "@/lib/erp/schedule";
 import { notifyCoDayRequester } from "@/lib/erp/scheduleRequester";
 import { appUrl, notifyChangeOrderCrew, sendDayInvite, sendSubLeadInvite } from "@/lib/erp/scheduleInvites";
 import { joinCoSubPayVisit, saveCoSubPay, subPayFromBody, syncCoScheduleSubPay } from "@/lib/erp/subPay";
-import { canSeeFinancials, getErpAuth } from "@/lib/erpAuth";
+import { canEditScheduleNotes, canSeeFinancials, getErpAuth } from "@/lib/erpAuth";
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -41,7 +41,24 @@ export async function POST(req: Request) {
   const comment = typeof body.comment === "string" && body.comment.trim() ? body.comment.trim() : null;
   // Staff-only note, never sent in invites. Left as is when not sent, so
   // callers that only move or copy a day don't wipe it.
+  const dayNote = "dayNote" in body ? (typeof body.dayNote === "string" && body.dayNote.trim() ? body.dayNote.trim() : null) : undefined;
   const internalNote = "internalNote" in body ? (typeof body.internalNote === "string" && body.internalNote.trim() ? body.internalNote.trim() : null) : undefined;
+  const externalNote = "externalNote" in body ? (typeof body.externalNote === "string" && body.externalNote.trim() ? body.externalNote.trim() : null) : undefined;
+  const hasNoteFields = dayNote !== undefined || internalNote !== undefined || externalNote !== undefined;
+  let noteAttribution: { noteUpdatedAt: Date; noteUpdatedByUserId: string | null; noteUpdatedByName: string } | null = null;
+  if (hasNoteFields) {
+    const auth = await getErpAuth();
+    if (!auth || !canEditScheduleNotes(auth.role)) return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+    const [currentUser, employee] = await Promise.all([
+      prisma.erpUser.findUnique({ where: { firebaseUid: auth.uid }, select: { id: true } }),
+      prisma.employee.findFirst({ where: { email: { equals: auth.email, mode: "insensitive" } }, select: { firstName: true, lastName: true } }),
+    ]);
+    noteAttribution = {
+      noteUpdatedAt: new Date(),
+      noteUpdatedByUserId: currentUser?.id ?? null,
+      noteUpdatedByName: employee ? `${employee.firstName} ${employee.lastName}`.trim() : auth.email,
+    };
+  }
   // The sub's pay for this visit (see subPay.ts); only roles that see prices can set it
   const subPayCents = subPayFromBody(body);
   // A drag sends the day it's moving from, so the moved day keeps that visit's pay
@@ -106,8 +123,8 @@ export async function POST(req: Request) {
 
   const writeAssignment = prisma.changeOrderDayAssignment.upsert({
     where: { changeOrderId_date: { changeOrderId, date } },
-    create: { changeOrderId, date, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, comment, internalNote },
-    update: { supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, comment, internalNote },
+    create: { changeOrderId, date, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}) },
+    update: { supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}) },
   });
   // Assigning a supervisor here also makes them the CO's current supervisor
   // (ProjectChangeOrder.supervisorUserId), same "last assignment wins" rule

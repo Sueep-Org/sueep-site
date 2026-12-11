@@ -13,7 +13,8 @@ test("schedule note migration is additive and preserves existing rows/comments",
   assert.doesNotMatch(executableSql, /\b(UPDATE|DELETE|DROP|TRUNCATE|INSERT)\b/i);
   assert.doesNotMatch(sql, /SET\s+"?(dayNote|comment|internalNote|externalNote)"?\s*=/i);
   assert.match(sql, /"dayNote" TEXT/);
-  assert.match(sql, /"internalNote" TEXT/);
+  const internalMigration = read("prisma/migrations/20261021200000_day_internal_note/migration.sql");
+  assert.match(internalMigration, /ADD COLUMN "internalNote" TEXT/);
   assert.match(sql, /"externalNote" TEXT/);
   assert.match(sql, /"noteUpdatedAt" TIMESTAMP\(3\)/);
 });
@@ -45,9 +46,9 @@ test("dedicated note endpoints require server authorization and stamp attributio
 });
 
 test("external PM view selects externalNote only and project synchronization reads assignment rows", () => {
-  const pmView = read("src/app/pm-view/page.tsx");
-  assert.match(pmView, /externalNote/);
-  assert.doesNotMatch(pmView, /internalNote|legacyComment|\.comment/);
+  const pmCalendarLoader = read("src/lib/erp/propertyManagerCalendar.ts");
+  assert.match(pmCalendarLoader, /externalNote: true/);
+  assert.doesNotMatch(pmCalendarLoader, /select:\s*\{[^}]*internalNote|select:\s*\{[^}]*comment/i);
 
   const projectPage = read("src/app/erp/(shell)/projects/[id]/page.tsx");
   assert.match(projectPage, /prisma\.projectDayAssignment\.findMany/);
@@ -55,6 +56,9 @@ test("external PM view selects externalNote only and project synchronization rea
 
   const coPage = read("src/app/erp/(shell)/projects/[id]/change-orders/[changeOrderId]/page.tsx");
   assert.match(coPage, /prisma\.changeOrderDayAssignment\.findMany/);
+
+  const externalRequest = read("src/app/api/external/project-requests/route.ts");
+  assert.match(externalRequest, /externalNote/);
 });
 
 test("legacy comment is not rewritten by schedule note endpoints", () => {

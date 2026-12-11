@@ -1,11 +1,24 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
-import { getErpAuth, canSeeJobCosts } from "@/lib/erpAuth";
+import {
+  getErpAuth,
+  canEditScheduleNotes,
+  canSeeJobCosts,
+  canViewInternalScheduleNotes,
+} from "@/lib/erpAuth";
 import { costLaborLogs, sumLineCosts } from "@/lib/erp/laborCost";
 import { ChangeOrderDetailEditor } from "./ChangeOrderDetailEditor";
-import { ChangeOrderSigningSection, type ContractItem } from "./ChangeOrderSigningSection";
+import {
+  ChangeOrderSigningSection,
+  type ContractItem,
+} from "./ChangeOrderSigningSection";
 import type { CoContractPrefill } from "./CreateCoContractForm";
 import type { ContractorRow } from "./ChangeOrderContractorsSection";
+import {
+  ScheduleNotesSection,
+  type ScheduleNoteRow,
+} from "../../ScheduleNotesSection";
+import { dayKey } from "@/lib/erp/schedule";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +30,16 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
   const isSupervisor = auth?.role === "SUPERVISOR";
   const isEmployee = auth?.role === "EMPLOYEE";
 
-  const [changeOrder, project, employees, contracts, materialEntries, safetyChecks, contractors] = await Promise.all([
+  const [
+    changeOrder,
+    project,
+    employees,
+    contracts,
+    materialEntries,
+    safetyChecks,
+    contractors,
+    scheduleAssignments,
+  ] = await Promise.all([
     prisma.projectChangeOrder.findFirst({
       where: { id: changeOrderId, projectId: id },
       include: {
@@ -38,12 +60,24 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
         clientCompany: { select: { name: true } },
         building: { select: { address: true } },
         workOrderRecord: { select: { siteAddress: true } },
-        contacts: { where: { email: { not: null } }, orderBy: [{ isPrimary: "desc" }, { fullName: "asc" }], select: { fullName: true, email: true } },
+        contacts: {
+          where: { email: { not: null } },
+          orderBy: [{ isPrimary: "desc" }, { fullName: "asc" }],
+          select: { fullName: true, email: true },
+        },
       },
     }),
     prisma.employee.findMany({
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
-      select: { id: true, firstName: true, lastName: true, email: true, status: true, hourlyPayCents: true, role: true },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        status: true,
+        hourlyPayCents: true,
+        role: true,
+      },
     }),
     prisma.changeOrderContract.findMany({
       where: { changeOrderId },
@@ -73,7 +107,12 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
           include: {
             incidents: {
               orderBy: { createdAt: "desc" },
-              select: { id: true, status: true, violationCount: true, createdAt: true },
+              select: {
+                id: true,
+                status: true,
+                violationCount: true,
+                createdAt: true,
+              },
             },
           },
         },
@@ -83,30 +122,51 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
       orderBy: { name: "asc" },
       select: { id: true, name: true, status: true },
     }),
+    prisma.changeOrderDayAssignment.findMany({
+      where: { changeOrderId },
+      orderBy: { date: "desc" },
+      select: {
+        id: true,
+        date: true,
+        comment: true,
+        dayNote: true,
+        internalNote: true,
+        externalNote: true,
+      },
+    }),
   ]);
 
   if (!changeOrder || !project) notFound();
 
-  const contractorRows: ContractorRow[] = changeOrder.contractorAssignments.map((a) => ({
-    id: a.id,
-    contractorId: a.contractorId,
-    contractorName: a.contractor.name,
-    role: a.role,
-    assignedDate: a.assignedDate ? a.assignedDate.toISOString() : null,
-    startDate: a.startDate ? a.startDate.toISOString() : null,
-    endDate: a.endDate ? a.endDate.toISOString() : null,
-    notes: a.notes,
-    costCents: a.costCents ?? null,
-  }));
+  const contractorRows: ContractorRow[] = changeOrder.contractorAssignments.map(
+    (a) => ({
+      id: a.id,
+      contractorId: a.contractorId,
+      contractorName: a.contractor.name,
+      role: a.role,
+      assignedDate: a.assignedDate ? a.assignedDate.toISOString() : null,
+      startDate: a.startDate ? a.startDate.toISOString() : null,
+      endDate: a.endDate ? a.endDate.toISOString() : null,
+      notes: a.notes,
+      costCents: a.costCents ?? null,
+    }),
+  );
 
-  const todayDateStr = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const todayDateStr = new Date().toLocaleDateString("en-CA", {
+    timeZone: "America/New_York",
+  });
   const safetyPassedKeysArr: string[] = [];
   const safetyCheckRows = safetyChecks.map((check) => {
-    const dateStr = check.checkDate.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    const dateStr = check.checkDate.toLocaleDateString("en-CA", {
+      timeZone: "America/New_York",
+    });
     for (const w of check.workers) {
       if (w.passed) {
-        if (w.employeeId) safetyPassedKeysArr.push(`emp:${w.employeeId}:${dateStr}`);
-        safetyPassedKeysArr.push(`name:${w.workerName.toLowerCase()}:${dateStr}`);
+        if (w.employeeId)
+          safetyPassedKeysArr.push(`emp:${w.employeeId}:${dateStr}`);
+        safetyPassedKeysArr.push(
+          `name:${w.workerName.toLowerCase()}:${dateStr}`,
+        );
       }
     }
     return {
@@ -114,9 +174,13 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
       checkDate: check.checkDate.toISOString(),
       supervisorName: check.supervisorName,
       hasGroupPhoto: check.groupPhotoData != null,
-      groupPhotoUploadedAt: check.groupPhotoUploadedAt ? check.groupPhotoUploadedAt.toISOString() : null,
+      groupPhotoUploadedAt: check.groupPhotoUploadedAt
+        ? check.groupPhotoUploadedAt.toISOString()
+        : null,
       hasArrivalPhoto: check.siteArrivalPhotoData != null,
-      siteArrivalPhotoUploadedAt: check.siteArrivalPhotoUploadedAt ? check.siteArrivalPhotoUploadedAt.toISOString() : null,
+      siteArrivalPhotoUploadedAt: check.siteArrivalPhotoUploadedAt
+        ? check.siteArrivalPhotoUploadedAt.toISOString()
+        : null,
       approvedForWork: check.approvedForWork,
       approvedAt: check.approvedAt ? check.approvedAt.toISOString() : null,
       notes: check.notes,
@@ -129,7 +193,9 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
         hasBoots: w.hasBoots,
         hasUniform: w.hasUniform,
         hasPhoto: w.photoData != null,
-        photoUploadedAt: w.photoUploadedAt ? w.photoUploadedAt.toISOString() : null,
+        photoUploadedAt: w.photoUploadedAt
+          ? w.photoUploadedAt.toISOString()
+          : null,
         passed: w.passed,
         notes: w.notes,
         incidents: w.incidents.map((inc) => ({
@@ -142,14 +208,22 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
     };
   });
   const hasApprovedCheckToday = safetyChecks.some((check) => {
-    const checkStr = check.checkDate.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    const checkStr = check.checkDate.toLocaleDateString("en-CA", {
+      timeZone: "America/New_York",
+    });
     return checkStr === todayDateStr && check.approvedForWork;
   });
 
   // Same shared labor cost rule as payroll and the Projects table (laborCost.ts).
-  const laborCosts = await costLaborLogs([], changeOrder.laborers.map((l) => ({ ...l, workerName: l.name })));
+  const laborCosts = await costLaborLogs(
+    [],
+    changeOrder.laborers.map((l) => ({ ...l, workerName: l.name })),
+  );
   const computedLaborCents = sumLineCosts(changeOrder.laborers, laborCosts);
-  const computedMaterialCents = materialEntries.reduce((s, e) => s + e.costCents, 0);
+  const computedMaterialCents = materialEntries.reduce(
+    (s, e) => s + e.costCents,
+    0,
+  );
 
   const data = {
     id: changeOrder.id,
@@ -162,7 +236,14 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
     description: changeOrder.description,
     requestedBy: changeOrder.requestedBy,
     supervisor: changeOrder.supervisor,
-    status: changeOrder.status as "DRAFT" | "SUBMITTED" | "APPROVED" | "REJECTED" | "VOID" | "BILLING" | "COMPLETED",
+    status: changeOrder.status as
+      | "DRAFT"
+      | "SUBMITTED"
+      | "APPROVED"
+      | "REJECTED"
+      | "VOID"
+      | "BILLING"
+      | "COMPLETED",
     billingStatus: changeOrder.billingStatus,
     statusNote: changeOrder.statusNote,
     statusNoteBy: changeOrder.statusNoteBy,
@@ -196,7 +277,9 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
     })),
     laborers: changeOrder.laborers.map((l) => {
       const cost = laborCosts.get(l.id);
-      const split = cost ? { regHours: cost.regHours, otHours: cost.otHours } : { regHours: l.hours, otHours: 0 };
+      const split = cost
+        ? { regHours: cost.regHours, otHours: cost.otHours }
+        : { regHours: l.hours, otHours: 0 };
       return {
         id: l.id,
         employeeId: l.employeeId,
@@ -243,8 +326,14 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
           foremen: changeOrder.estSupervisors,
           days: changeOrder.estimatedDays,
           clientCompany: project?.clientCompany?.name ?? "",
-          clientAddress: project?.workOrderRecord?.siteAddress ?? project?.building?.address ?? "",
-          contacts: (project?.contacts ?? []).map((c) => ({ name: c.fullName, email: c.email! })),
+          clientAddress:
+            project?.workOrderRecord?.siteAddress ??
+            project?.building?.address ??
+            "",
+          contacts: (project?.contacts ?? []).map((c) => ({
+            name: c.fullName,
+            email: c.email!,
+          })),
         }
       : null;
 
@@ -272,6 +361,35 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
             prefill={contractPrefill}
           />
         }
+      />
+      <ScheduleNotesSection
+        projectId={id}
+        changeOrderId={changeOrderId}
+        canEdit={!!auth && canEditScheduleNotes(auth.role)}
+        canViewInternal={!!auth && canViewInternalScheduleNotes(auth.role)}
+        rows={scheduleAssignments
+          .map(
+            (row): ScheduleNoteRow => ({
+              id: row.id,
+              dateKey: dayKey(row.date),
+              label: "Change Order schedule",
+              dayNote: row.dayNote,
+              legacyComment: row.comment,
+              internalNote:
+                auth && canViewInternalScheduleNotes(auth.role)
+                  ? row.internalNote
+                  : null,
+              externalNote: row.externalNote,
+            }),
+          )
+          .filter(
+            (row) =>
+              row.dayNote ||
+              row.legacyComment ||
+              row.internalNote ||
+              row.externalNote,
+          )
+          .sort((a, b) => b.dateKey.localeCompare(a.dateKey))}
       />
     </div>
   );

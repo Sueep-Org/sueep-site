@@ -1,11 +1,9 @@
 ALTER TABLE "ProjectDayAssignment"
 ADD COLUMN "dayNote" TEXT,
-ADD COLUMN "internalNote" TEXT,
 ADD COLUMN "externalNote" TEXT;
 
 ALTER TABLE "ChangeOrderDayAssignment"
 ADD COLUMN "dayNote" TEXT,
-ADD COLUMN "internalNote" TEXT,
 ADD COLUMN "externalNote" TEXT;
 
 

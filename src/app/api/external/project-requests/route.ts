@@ -268,9 +268,12 @@ export async function POST(req: Request) {
     for (const date of sovDays) {
       const existingAssignment = await prisma.projectDayAssignment.findUnique({
         where: { projectId_date: { projectId, date } },
-        select: { comment: true, requesterEmail: true },
+        select: { comment: true, externalNote: true, requesterEmail: true },
       });
       const mergedComment = existingAssignment?.comment ? `${existingAssignment.comment}\n${requesterLine}` : requesterLine;
+      const mergedExternalNote = existingAssignment?.externalNote
+        ? `${existingAssignment.externalNote}\n${requesterLine}`
+        : requesterLine;
       // Who to email once everyone on the day confirms (latest request wins)
       const requester = { requesterName: requesterName.trim(), requesterEmail: requesterEmail.trim() };
       const nextDay = nextDayKeys.has(date.toISOString().slice(0, 10));
@@ -280,11 +283,13 @@ export async function POST(req: Request) {
           projectId,
           date,
           comment: mergedComment,
+          externalNote: mergedExternalNote,
           ...requester,
           nextDayUpcharge: nextDay,
         },
         update: {
           comment: mergedComment,
+          externalNote: mergedExternalNote,
           ...requester,
           ...(existingAssignment?.requesterEmail !== requester.requesterEmail ? { requesterNotifiedFor: null } : {}),
           // Never cleared here: an earlier next day ask still stands.

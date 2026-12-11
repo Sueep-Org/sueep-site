@@ -10,7 +10,7 @@ import { appUrl, batchDayInvites, notifyProjectCrew, scopeText, sendDayInvite, s
 import { notifyProjectDayRequester, requesterFromBody } from "@/lib/erp/scheduleRequester";
 import { joinSubPayVisit, saveSubPay, subPayFromBody, syncScheduleSubPay } from "@/lib/erp/subPay";
 import { hasCalendarSubPay } from "@/lib/erp/projectSegments";
-import { canSeeFinancials, getErpAuth } from "@/lib/erpAuth";
+import { canEditScheduleNotes, canSeeFinancials, getErpAuth } from "@/lib/erpAuth";
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -38,7 +38,24 @@ export async function POST(req: Request) {
   const comment = typeof body.comment === "string" && body.comment.trim() ? body.comment.trim() : null;
   // Staff-only note, never sent in invites. Left as is when not sent, so
   // callers that only move or copy a day don't wipe it.
+  const dayNote = "dayNote" in body ? (typeof body.dayNote === "string" && body.dayNote.trim() ? body.dayNote.trim() : null) : undefined;
   const internalNote = "internalNote" in body ? (typeof body.internalNote === "string" && body.internalNote.trim() ? body.internalNote.trim() : null) : undefined;
+  const externalNote = "externalNote" in body ? (typeof body.externalNote === "string" && body.externalNote.trim() ? body.externalNote.trim() : null) : undefined;
+  const hasNoteFields = dayNote !== undefined || internalNote !== undefined || externalNote !== undefined;
+  let noteAttribution: { noteUpdatedAt: Date; noteUpdatedByUserId: string | null; noteUpdatedByName: string } | null = null;
+  if (hasNoteFields) {
+    const auth = await getErpAuth();
+    if (!auth || !canEditScheduleNotes(auth.role)) return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+    const [currentUser, employee] = await Promise.all([
+      prisma.erpUser.findUnique({ where: { firebaseUid: auth.uid }, select: { id: true } }),
+      prisma.employee.findFirst({ where: { email: { equals: auth.email, mode: "insensitive" } }, select: { firstName: true, lastName: true } }),
+    ]);
+    noteAttribution = {
+      noteUpdatedAt: new Date(),
+      noteUpdatedByUserId: currentUser?.id ?? null,
+      noteUpdatedByName: employee ? `${employee.firstName} ${employee.lastName}`.trim() : auth.email,
+    };
+  }
   // The client to tell once everyone confirms; left as is when not sent
   const requester = requesterFromBody(body);
   // The sub's pay on a turnover or post-con job (see subPay.ts); only roles that see prices can set it
@@ -277,13 +294,13 @@ export async function POST(req: Request) {
         where: { projectId_date: { projectId, date: d } },
         create: {
           projectId, date: d, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, seriesId: series.id,
-          scopeItems, comment, internalNote, ...requester,
+          scopeItems, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}), ...requester,
           sovItems: sovItemIds.length > 0 ? { connect: sovItemIds.map((id) => ({ id })) } : undefined,
           changeOrders: changeOrderIds.length > 0 ? { connect: changeOrderIds.map((id) => ({ id })) } : undefined,
         },
         update: {
           supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, seriesId: series.id,
-          scopeItems, comment, internalNote, ...requesterUpdate(d),
+          scopeItems, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}), ...requesterUpdate(d),
           sovItems: { set: sovItemIds.map((id) => ({ id })) },
           changeOrders: { set: changeOrderIds.map((id) => ({ id })) },
         },
@@ -355,13 +372,13 @@ export async function POST(req: Request) {
     where: { projectId_date: { projectId, date } },
     create: {
       projectId, date, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
-      scopeItems, comment, internalNote, ...requester, ...keepNextDay,
+      scopeItems, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}), ...requester, ...keepNextDay,
       sovItems: sovItemIds.length > 0 ? { connect: sovItemIds.map((id) => ({ id })) } : undefined,
       changeOrders: changeOrderIds.length > 0 ? { connect: changeOrderIds.map((id) => ({ id })) } : undefined,
     },
     update: {
       supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
-      scopeItems, comment, internalNote, ...requesterUpdate(date), ...keepNextDay,
+      scopeItems, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}), ...requesterUpdate(date), ...keepNextDay,
       sovItems: { set: sovItemIds.map((id) => ({ id })) },
       changeOrders: { set: changeOrderIds.map((id) => ({ id })) },
     },
