@@ -76,6 +76,18 @@ export async function middleware(request: NextRequest) {
     const session = token && secret ? await verifyErpJwtEdge(token, secret) : null;
     if (!session) {
       if (pathname.startsWith("/api/erp/")) {
+        const apiFamily = pathname.split("/")[3] || "unknown";
+        const reason = !token ? "cookie_missing" : !secret ? "session_secret_unavailable" : "token_invalid_or_expired";
+        console.warn(
+          "[ERP auth] request rejected",
+          JSON.stringify({
+            event: "erp_auth_rejected",
+            stage: "middleware_session_validation",
+            reason,
+            method: request.method,
+            apiFamily,
+          }),
+        );
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
       }
       const loginPath = isAppSubdomain(host) ? "/login" : "/erp/login";

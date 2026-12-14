@@ -16,7 +16,19 @@ export async function getErpAuth(): Promise<ErpAuthContext | null> {
   const role = h.get("x-erp-role") as ErpRole | null;
   const uid = h.get("x-erp-uid");
   const email = h.get("x-erp-email");
-  if (!role || !uid || !email) return null;
+  if (!role || !uid || !email) {
+    console.warn(
+      "[ERP auth] request context missing",
+      JSON.stringify({
+        event: "erp_auth_context_missing",
+        stage: "route_handler_context",
+        rolePresent: Boolean(role),
+        uidPresent: Boolean(uid),
+        emailPresent: Boolean(email),
+      }),
+    );
+    return null;
+  }
   return { uid, email, role };
 }
 
