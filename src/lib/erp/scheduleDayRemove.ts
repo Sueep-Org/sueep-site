@@ -61,7 +61,9 @@ export async function removeProjectDay(
         coveredBy,
         removedByName: opts.removedByName,
         dayComment: existing.comment,
+        dayNote: existing.dayNote,
         dayInternalNote: existing.internalNote,
+        dayExternalNote: existing.externalNote,
       },
       select: { id: true, note: true, coveredBy: true, removedByName: true },
     });

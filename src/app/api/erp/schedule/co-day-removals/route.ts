@@ -16,7 +16,7 @@ export async function POST(req: Request) {
   const forbidden = await scheduleEditForbidden();
   if (forbidden) return forbidden;
   const body = (await req.json().catch(() => null)) as
-    | { changeOrderId?: unknown; dateKey?: unknown; reason?: unknown; note?: unknown; coveredBy?: unknown; dayComment?: unknown; dayInternalNote?: unknown }
+    | { changeOrderId?: unknown; dateKey?: unknown; reason?: unknown; note?: unknown; coveredBy?: unknown; dayComment?: unknown; dayNote?: unknown; dayInternalNote?: unknown; dayExternalNote?: unknown }
     | null;
   const changeOrderId = typeof body?.changeOrderId === "string" ? body.changeOrderId : "";
   const k = typeof body?.dateKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.dateKey) ? body.dateKey : "";
@@ -28,7 +28,9 @@ export async function POST(req: Request) {
   const coveredBy = typeof body?.coveredBy === "string" && body.coveredBy.trim() ? body.coveredBy.trim().slice(0, 200) : null;
   // The removed day's own notes, sent by the client (its row is already deleted), kept for a restore
   const dayComment = typeof body?.dayComment === "string" && body.dayComment.trim() ? body.dayComment.trim() : null;
+  const dayNote = typeof body?.dayNote === "string" && body.dayNote.trim() ? body.dayNote.trim() : null;
   const dayInternalNote = typeof body?.dayInternalNote === "string" && body.dayInternalNote.trim() ? body.dayInternalNote.trim() : null;
+  const dayExternalNote = typeof body?.dayExternalNote === "string" && body.dayExternalNote.trim() ? body.dayExternalNote.trim() : null;
 
   const co = await prisma.projectChangeOrder.findUnique({
     where: { id: changeOrderId },
@@ -77,7 +79,9 @@ export async function POST(req: Request) {
         note,
         coveredBy,
         dayComment,
+        dayNote,
         dayInternalNote,
+        dayExternalNote,
         removedByName,
       },
       select: { id: true, note: true, coveredBy: true, removedByName: true },

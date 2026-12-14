@@ -67,3 +67,25 @@ test("legacy comment is not rewritten by schedule note endpoints", () => {
   assert.doesNotMatch(projectNotes, /comment:/);
   assert.doesNotMatch(coNotes, /comment:/);
 });
+
+test("removed schedule days restore legacy, day, internal, and external notes separately", () => {
+  const migration = read(
+    "prisma/migrations/20261213220000_removed_day_external_notes/migration.sql",
+  );
+  assert.match(migration, /ADD COLUMN "dayNote" TEXT/);
+  assert.match(migration, /ADD COLUMN "dayExternalNote" TEXT/);
+  assert.doesNotMatch(migration, /\b(UPDATE|DELETE|DROP|TRUNCATE|INSERT)\b/i);
+
+  const projectRemoval = read("src/lib/erp/scheduleDayRemove.ts");
+  const coRemoval = read("src/app/api/erp/schedule/co-day-removals/route.ts");
+  const planner = read("src/app/erp/(shell)/schedule/SchedulePlanner.tsx");
+  const modal = read("src/app/erp/(shell)/schedule/DayAssignmentModal.tsx");
+  for (const source of [projectRemoval, coRemoval, planner]) {
+    assert.match(source, /dayNote/);
+    assert.match(source, /dayExternalNote/);
+  }
+  assert.match(planner, /initialDayNote=\{restoringRemoval\?\.dayNote/);
+  assert.match(planner, /initialExternalNote=\{\s*restoringRemoval\?\.dayExternalNote/s);
+  assert.match(modal, /initialDayNote,\s*initialInternalNote,\s*initialExternalNote/s);
+  assert.match(modal, /useState\(initialExternalNote \?\? ""\)/);
+});

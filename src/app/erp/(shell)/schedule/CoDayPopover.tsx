@@ -232,7 +232,9 @@ export function CoDayPopover({
           note,
           coveredBy,
           dayComment: assignment?.comment ?? null,
+          dayNote: assignment?.dayNote ?? null,
           dayInternalNote: assignment?.internalNote ?? null,
+          dayExternalNote: assignment?.externalNote ?? null,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -261,7 +263,9 @@ export function CoDayPopover({
           removedByName: data.removal.removedByName,
           removedAt: new Date().toISOString(),
           dayComment: assignment?.comment ?? null,
+          dayNote: assignment?.dayNote ?? null,
           dayInternalNote: assignment?.internalNote ?? null,
+          dayExternalNote: assignment?.externalNote ?? null,
         });
       }
       onClose();

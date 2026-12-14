@@ -539,7 +539,9 @@ function DuplicateToMoreDaysSection({
   scopeItems,
   changeOrderIds,
   comment,
+  dayNote,
   internalNote,
+  externalNote,
   requesterName,
   requesterEmail,
   startTime,
@@ -557,7 +559,9 @@ function DuplicateToMoreDaysSection({
   scopeItems: string[];
   changeOrderIds: string[];
   comment: string;
+  dayNote: string;
   internalNote: string;
+  externalNote: string;
   requesterName: string | null;
   requesterEmail: string | null;
   startTime: string | null;
@@ -587,7 +591,9 @@ function DuplicateToMoreDaysSection({
     !!projectManagerUserId ||
     !!supervisorContractorId ||
     comment.trim().length > 0 ||
+    dayNote.trim().length > 0 ||
     internalNote.trim().length > 0 ||
+    externalNote.trim().length > 0 ||
     sovItemIds.length > 0 ||
     scopeItems.length > 0 ||
     changeOrderIds.length > 0;
@@ -646,7 +652,9 @@ function DuplicateToMoreDaysSection({
           changeOrderIds:
             changeOrderIds.length > 0 ? changeOrderIds : undefined,
           comment: comment.trim() || undefined,
+          dayNote: dayNote.trim() || undefined,
           internalNote: internalNote.trim(),
+          externalNote: externalNote.trim() || undefined,
           requesterName: requesterName ?? "",
           requesterEmail: requesterEmail ?? "",
           ...(isBatch ? { dates: sortedKeys } : {}),
@@ -674,7 +682,9 @@ function DuplicateToMoreDaysSection({
             scopeItems,
             changeOrderIds,
             comment: comment.trim() || null,
+            dayNote: dayNote.trim() || null,
             internalNote: internalNote.trim() || null,
+            externalNote: externalNote.trim() || null,
             requesterName,
             requesterEmail,
           }))
@@ -694,7 +704,9 @@ function DuplicateToMoreDaysSection({
                 scopeItems,
                 changeOrderIds,
                 comment: comment.trim() || null,
+                dayNote: dayNote.trim() || null,
                 internalNote: internalNote.trim() || null,
+                externalNote: externalNote.trim() || null,
                 requesterName,
                 requesterEmail,
               },
@@ -1416,7 +1428,9 @@ export function SchedulePlanner({
             removedByName: r.removedByName,
             removedAt: new Date().toISOString(),
             dayComment: assignment.comment,
+            dayNote: assignment.dayNote,
             dayInternalNote: assignment.internalNote,
+            dayExternalNote: assignment.externalNote,
           },
         ]);
       }
@@ -1751,7 +1765,9 @@ export function SchedulePlanner({
           changeOrderIds:
             finalChangeOrderIds.length > 0 ? finalChangeOrderIds : undefined,
           comment: existingAssignment.comment || undefined,
+          dayNote: existingAssignment.dayNote || undefined,
           internalNote: existingAssignment.internalNote ?? "",
+          externalNote: existingAssignment.externalNote || undefined,
           requesterName: existingAssignment.requesterName ?? "",
           requesterEmail: existingAssignment.requesterEmail ?? "",
           // Keeps the pay of the visit it's moving out of (see subPay.ts)
@@ -1830,7 +1846,9 @@ export function SchedulePlanner({
           scopeItems: finalScopeItems,
           changeOrderIds: finalChangeOrderIds,
           comment: existingAssignment.comment,
+          dayNote: existingAssignment.dayNote,
           internalNote: existingAssignment.internalNote,
+          externalNote: existingAssignment.externalNote,
           requesterName: existingAssignment.requesterName,
           requesterEmail: existingAssignment.requesterEmail,
         },
@@ -1896,7 +1914,9 @@ export function SchedulePlanner({
           startTime: existingAssignment.startTime || undefined,
           endTime: existingAssignment.endTime || undefined,
           comment: existingAssignment.comment || undefined,
+          dayNote: existingAssignment.dayNote || undefined,
           internalNote: existingAssignment.internalNote ?? "",
+          externalNote: existingAssignment.externalNote || undefined,
           moveFromId: assignmentId,
         }),
       });
@@ -1951,7 +1971,9 @@ export function SchedulePlanner({
           startTime: existingAssignment.startTime,
           endTime: existingAssignment.endTime,
           comment: existingAssignment.comment,
+          dayNote: existingAssignment.dayNote,
           internalNote: existingAssignment.internalNote,
+          externalNote: existingAssignment.externalNote,
         },
       ]);
       setCoWorkerAssignments((prev) => [
@@ -2068,7 +2090,9 @@ export function SchedulePlanner({
             scopeItems: union(other.scopeItems, a.scopeItems),
             changeOrderIds: union(other.changeOrderIds, a.changeOrderIds),
             comment: mergeNotes(other.comment, a.comment),
+            dayNote: mergeNotes(other.dayNote, a.dayNote),
             internalNote: mergeNotes(other.internalNote, a.internalNote),
+            externalNote: mergeNotes(other.externalNote, a.externalNote),
             requesterName: other.requesterEmail
               ? other.requesterName
               : a.requesterName,
@@ -2094,7 +2118,9 @@ export function SchedulePlanner({
                   ? merged.changeOrderIds
                   : undefined,
               comment: merged.comment || undefined,
+              dayNote: merged.dayNote || undefined,
               internalNote: merged.internalNote ?? "",
+              externalNote: merged.externalNote || undefined,
               requesterName: merged.requesterName ?? "",
               requesterEmail: merged.requesterEmail ?? "",
             }),
@@ -2160,7 +2186,9 @@ export function SchedulePlanner({
             changeOrderIds:
               a.changeOrderIds.length > 0 ? a.changeOrderIds : undefined,
             comment: a.comment || undefined,
+            dayNote: a.dayNote || undefined,
             internalNote: a.internalNote ?? "",
+            externalNote: a.externalNote || undefined,
             requesterName: a.requesterName ?? "",
             requesterEmail: a.requesterEmail ?? "",
           }),
@@ -2634,7 +2662,9 @@ export function SchedulePlanner({
               scopeItems={existingAssignment?.scopeItems ?? []}
               changeOrderIds={existingAssignment?.changeOrderIds ?? []}
               comment={existingAssignment?.comment ?? ""}
+              dayNote={existingAssignment?.dayNote ?? ""}
               internalNote={existingAssignment?.internalNote ?? ""}
+              externalNote={existingAssignment?.externalNote ?? ""}
               requesterName={existingAssignment?.requesterName ?? null}
               requesterEmail={existingAssignment?.requesterEmail ?? null}
               startTime={existingAssignment?.startTime ?? null}
@@ -3402,7 +3432,9 @@ export function SchedulePlanner({
                   scopeItems={eventScopePicks}
                   changeOrderIds={eventCoPicks}
                   comment={eventComment}
+                  dayNote={eventDayNote}
                   internalNote={eventInternalNote}
+                  externalNote={eventExternalNote}
                   requesterName={eventRequesterName.trim() || null}
                   requesterEmail={eventRequesterEmail.trim() || null}
                   startTime={
@@ -3464,7 +3496,9 @@ export function SchedulePlanner({
                   scopeItems={eventScopePicks}
                   changeOrderIds={eventCoPicks}
                   comment={eventComment}
+                  dayNote={eventDayNote}
                   internalNote={eventInternalNote}
+                  externalNote={eventExternalNote}
                   requesterName={eventRequesterName.trim() || null}
                   requesterEmail={eventRequesterEmail.trim() || null}
                   startTime={null}
@@ -3777,12 +3811,12 @@ export function SchedulePlanner({
                 </div>
               ) : null}
 
-              {existingAssignment?.comment ? (
+              {eventDayAssignment?.comment ? (
                 <div className="mt-1.5 rounded bg-gray-50 px-1.5 py-1 text-[10px] text-gray-600">
                   <span className="font-medium text-gray-700">
                     Legacy schedule comment:
                   </span>{" "}
-                  {existingAssignment.comment}
+                  {eventDayAssignment.comment}
                 </div>
               ) : null}
               <label className="mt-1.5 block text-[9px] text-gray-400">
@@ -7124,10 +7158,14 @@ export function SchedulePlanner({
           initialProjectId={openDayInitialProjectId ?? undefined}
           initialChangeOrderId={restoringRemoval?.changeOrderId ?? undefined}
           initialComment={restoringRemoval?.dayComment ?? undefined}
+          initialDayNote={restoringRemoval?.dayNote ?? undefined}
           initialInternalNote={
             restoringRemoval
               ? restoredInternalNote(restoringRemoval)
               : undefined
+          }
+          initialExternalNote={
+            restoringRemoval?.dayExternalNote ?? undefined
           }
           onClose={() => {
             setOpenDayKey(null);

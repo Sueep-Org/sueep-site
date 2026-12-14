@@ -441,7 +441,9 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       removedByName: r.removedByName,
       removedAt: r.createdAt.toISOString(),
       dayComment: r.dayComment,
+      dayNote: r.dayNote,
       dayInternalNote: r.dayInternalNote,
+      dayExternalNote: r.dayExternalNote,
     }));
 
   const workerAssignments: ScheduleWorkerAssignment[] =

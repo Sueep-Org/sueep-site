@@ -142,7 +142,9 @@ export function DayAssignmentModal({
   initialProjectId,
   initialChangeOrderId,
   initialComment,
+  initialDayNote,
   initialInternalNote,
+  initialExternalNote,
   onClose,
   onCreated,
   onSeriesCreated,
@@ -170,8 +172,9 @@ export function DayAssignmentModal({
   initialProjectId?: string;
   /** Pre-selects a change order instead (opens in change order mode), e.g. restoring a CO's removed day. */
   initialChangeOrderId?: string;
-  /** Prefills the day's comment and staff note, e.g. a restored day's old notes. */
+  /** Prefills the legacy comment, e.g. a restored day's old comment. */
   initialComment?: string;
+  initialDayNote?: string;
   initialInternalNote?: string;
   initialExternalNote?: string;
   onClose: () => void;
@@ -228,7 +231,7 @@ export function DayAssignmentModal({
   const [coPicks, setCoPicks] = useState<string[]>([]);
   // Free-text note, mainly for when there are no SOV items yet to pick from.
   const [comment, setComment] = useState(initialComment ?? "");
-  const [dayNote, setDayNote] = useState(initialComment ?? "");
+  const [dayNote, setDayNote] = useState(initialDayNote ?? "");
   // Staff-only note, never sent in invites.
   const [internalNote, setInternalNote] = useState(initialInternalNote ?? "");
   const [externalNote, setExternalNote] = useState(initialExternalNote ?? "");

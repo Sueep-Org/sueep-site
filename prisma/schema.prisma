@@ -1695,7 +1695,9 @@ model ScheduleDayRemoval {
   /// The day's own comment and staff note at removal, carried back onto the
   /// day if it's restored (the day's row is deleted on removal).
   dayComment      String?
+  dayNote         String?
   dayInternalNote String?
+  dayExternalNote String?
 
   @@index([date])
 }

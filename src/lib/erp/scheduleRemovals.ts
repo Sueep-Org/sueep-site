@@ -36,5 +36,7 @@ export type ScheduleDayRemovalRow = {
   removedAt: string;
   /** The day's own comment and staff note when it was removed, put back on a restore */
   dayComment: string | null;
+  dayNote: string | null;
   dayInternalNote: string | null;
+  dayExternalNote: string | null;
 };
