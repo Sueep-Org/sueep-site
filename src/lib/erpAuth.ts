@@ -195,13 +195,13 @@ export function canEditPricing(role: ErpRole): boolean {
 /** Schedule note wording is intentionally independent of financial, contractor,
  * labor, and completion permissions. It excludes employee/finance roles. */
 export function canEditScheduleNotes(role: ErpRole): boolean {
-  return role === "ADMIN" || role === "PROJECT_MANAGER" || role === "SALES" || role === "SUPERVISOR" || role === "ESTIMATION";
+  return isPmLevel(role) || role === "SALES" || role === "SUPERVISOR" || role === "ESTIMATION";
 }
 
 /** Internal schedule notes are ERP-internal. Employee and Finance roles do not
  * receive them in ERP schedule/project payloads. */
 export function canViewInternalScheduleNotes(role: ErpRole): boolean {
-  return role === "ADMIN" || role === "PROJECT_MANAGER" || role === "SALES" || role === "SUPERVISOR" || role === "ESTIMATION";
+  return isPmLevel(role) || role === "SALES" || role === "SUPERVISOR" || role === "ESTIMATION";
 }
 
 export function canFilterScheduleBySupervisor(role: ErpRole): boolean {

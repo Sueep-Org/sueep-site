@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useAppLists } from "@/app/components/AppListsProvider";
 import { useRouter, useSearchParams } from "next/navigation";
+import { changedScheduleNoteValues } from "@/lib/erp/scheduleNoteChanges";
 import {
   Fragment,
   useEffect,
@@ -2941,9 +2942,14 @@ export function SchedulePlanner({
           scopeItems: eventScopePicks.length > 0 ? eventScopePicks : undefined,
           changeOrderIds: eventCoPicks.length > 0 ? eventCoPicks : undefined,
           comment: eventComment.trim() || undefined,
-          dayNote: eventDayNote.trim() || undefined,
-          internalNote: eventInternalNote.trim(),
-          externalNote: eventExternalNote.trim() || undefined,
+          ...changedScheduleNoteValues(
+            {
+              dayNote: eventDayNote.trim() || null,
+              internalNote: eventInternalNote.trim() || null,
+              externalNote: eventExternalNote.trim() || null,
+            },
+            existing,
+          ),
           requesterName: eventRequesterName.trim(),
           requesterEmail: eventRequesterEmail.trim(),
           ...(sendPay ? { subPayCents: payCents } : {}),

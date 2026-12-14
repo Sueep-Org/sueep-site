@@ -20,6 +20,7 @@ import { useInsuranceCheck } from "@/app/erp/components/useInsuranceCheck";
 import { useFloatingMenu } from "@/app/erp/components/useFloatingMenu";
 import { centsToDollars } from "@/lib/erp/money";
 import { addDaysKey, daysBetween } from "@/lib/erp/managementCalendar";
+import { changedScheduleNoteValues } from "@/lib/erp/scheduleNoteChanges";
 import {
   AnswerMark,
   CoverageAnswer,
@@ -421,9 +422,14 @@ export function CoDayPopover({
           startTime: startTime || undefined,
           endTime: endTime || undefined,
           comment: comment.trim() || undefined,
-          dayNote: dayNote.trim() || undefined,
-          internalNote: internalNote.trim(),
-          externalNote: externalNote.trim() || undefined,
+          ...changedScheduleNoteValues(
+            {
+              dayNote: dayNote.trim() || null,
+              internalNote: internalNote.trim() || null,
+              externalNote: externalNote.trim() || null,
+            },
+            assignment,
+          ),
           ...(sendPay ? { subPayCents: payCents } : {}),
         }),
       });

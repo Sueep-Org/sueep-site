@@ -11,6 +11,7 @@ import { notifyProjectDayRequester, requesterFromBody } from "@/lib/erp/schedule
 import { joinSubPayVisit, saveSubPay, subPayFromBody, syncScheduleSubPay } from "@/lib/erp/subPay";
 import { hasCalendarSubPay } from "@/lib/erp/projectSegments";
 import { canEditScheduleNotes, canSeeFinancials, getErpAuth } from "@/lib/erpAuth";
+import { changedScheduleNoteValues, type ScheduleNoteValues } from "@/lib/erp/scheduleNoteChanges";
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -41,21 +42,12 @@ export async function POST(req: Request) {
   const dayNote = "dayNote" in body ? (typeof body.dayNote === "string" && body.dayNote.trim() ? body.dayNote.trim() : null) : undefined;
   const internalNote = "internalNote" in body ? (typeof body.internalNote === "string" && body.internalNote.trim() ? body.internalNote.trim() : null) : undefined;
   const externalNote = "externalNote" in body ? (typeof body.externalNote === "string" && body.externalNote.trim() ? body.externalNote.trim() : null) : undefined;
-  const hasNoteFields = dayNote !== undefined || internalNote !== undefined || externalNote !== undefined;
+  const requestedNotes: ScheduleNoteValues = {
+    ...(dayNote !== undefined ? { dayNote } : {}),
+    ...(internalNote !== undefined ? { internalNote } : {}),
+    ...(externalNote !== undefined ? { externalNote } : {}),
+  };
   let noteAttribution: { noteUpdatedAt: Date; noteUpdatedByUserId: string | null; noteUpdatedByName: string } | null = null;
-  if (hasNoteFields) {
-    const auth = await getErpAuth();
-    if (!auth || !canEditScheduleNotes(auth.role)) return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
-    const [currentUser, employee] = await Promise.all([
-      prisma.erpUser.findUnique({ where: { firebaseUid: auth.uid }, select: { id: true } }),
-      prisma.employee.findFirst({ where: { email: { equals: auth.email, mode: "insensitive" } }, select: { firstName: true, lastName: true } }),
-    ]);
-    noteAttribution = {
-      noteUpdatedAt: new Date(),
-      noteUpdatedByUserId: currentUser?.id ?? null,
-      noteUpdatedByName: employee ? `${employee.firstName} ${employee.lastName}`.trim() : auth.email,
-    };
-  }
   // The client to tell once everyone confirms; left as is when not sent
   const requester = requesterFromBody(body);
   // The sub's pay on a turnover or post-con job (see subPay.ts); only roles that see prices can set it
@@ -242,10 +234,42 @@ export async function POST(req: Request) {
   // ran each day before this save, so a sub who's replaced gets a cancellation.
   const before = await prisma.projectDayAssignment.findMany({
     where: { projectId, date: { in: seriesDates ?? [date] } },
-    select: { date: true, supervisorContractorId: true, requesterEmail: true },
+    select: {
+      date: true,
+      supervisorContractorId: true,
+      requesterEmail: true,
+      dayNote: true,
+      internalNote: true,
+      externalNote: true,
+    },
   });
+  const beforeByDate = new Map(before.map((assignment) => [dayKey(assignment.date), assignment]));
+  const noteChangesByDate = new Map<string, ScheduleNoteValues>();
+  for (const targetDate of seriesDates ?? [date]) {
+    const key = dayKey(targetDate);
+    const existing = beforeByDate.get(key);
+    const changes = changedScheduleNoteValues(requestedNotes, existing);
+    if (Object.keys(changes).length > 0) noteChangesByDate.set(key, changes);
+  }
+  if (noteChangesByDate.size > 0) {
+    const auth = await getErpAuth();
+    if (!auth || !canEditScheduleNotes(auth.role)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+    }
+    const [currentUser, employee] = await Promise.all([
+      prisma.erpUser.findUnique({ where: { firebaseUid: auth.uid }, select: { id: true } }),
+      prisma.employee.findFirst({ where: { email: { equals: auth.email, mode: "insensitive" } }, select: { firstName: true, lastName: true } }),
+    ]);
+    noteAttribution = {
+      noteUpdatedAt: new Date(),
+      noteUpdatedByUserId: currentUser?.id ?? null,
+      noteUpdatedByName: employee ? `${employee.firstName} ${employee.lastName}`.trim() : auth.email,
+    };
+  }
   const prevSub = new Map(before.map((b) => [dayKey(b.date), b.supervisorContractorId]));
   const prevRequester = new Map(before.map((b) => [dayKey(b.date), b.requesterEmail]));
+  const notesForDate = (d: Date): ScheduleNoteValues => noteChangesByDate.get(dayKey(d)) ?? {};
+  const attributionForDate = (d: Date) => Object.keys(notesForDate(d)).length > 0 ? noteAttribution ?? {} : {};
   // A different requester hasn't been told yet
   const requesterUpdate = (d: Date) =>
     !requester ? {} : { ...requester, ...(prevRequester.get(dayKey(d)) !== requester.requesterEmail ? { requesterNotifiedFor: null } : {}) };
@@ -294,13 +318,13 @@ export async function POST(req: Request) {
         where: { projectId_date: { projectId, date: d } },
         create: {
           projectId, date: d, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, seriesId: series.id,
-          scopeItems, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}), ...requester,
+          scopeItems, comment, ...notesForDate(d), ...attributionForDate(d), ...requester,
           sovItems: sovItemIds.length > 0 ? { connect: sovItemIds.map((id) => ({ id })) } : undefined,
           changeOrders: changeOrderIds.length > 0 ? { connect: changeOrderIds.map((id) => ({ id })) } : undefined,
         },
         update: {
           supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, seriesId: series.id,
-          scopeItems, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}), ...requesterUpdate(d),
+          scopeItems, comment, ...notesForDate(d), ...attributionForDate(d), ...requesterUpdate(d),
           sovItems: { set: sovItemIds.map((id) => ({ id })) },
           changeOrders: { set: changeOrderIds.map((id) => ({ id })) },
         },
@@ -372,13 +396,13 @@ export async function POST(req: Request) {
     where: { projectId_date: { projectId, date } },
     create: {
       projectId, date, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
-      scopeItems, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}), ...requester, ...keepNextDay,
+      scopeItems, comment, ...notesForDate(date), ...attributionForDate(date), ...requester, ...keepNextDay,
       sovItems: sovItemIds.length > 0 ? { connect: sovItemIds.map((id) => ({ id })) } : undefined,
       changeOrders: changeOrderIds.length > 0 ? { connect: changeOrderIds.map((id) => ({ id })) } : undefined,
     },
     update: {
       supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
-      scopeItems, comment, ...(dayNote !== undefined ? { dayNote } : {}), ...(internalNote !== undefined ? { internalNote } : {}), ...(externalNote !== undefined ? { externalNote } : {}), ...(noteAttribution ?? {}), ...requesterUpdate(date), ...keepNextDay,
+      scopeItems, comment, ...notesForDate(date), ...attributionForDate(date), ...requesterUpdate(date), ...keepNextDay,
       sovItems: { set: sovItemIds.map((id) => ({ id })) },
       changeOrders: { set: changeOrderIds.map((id) => ({ id })) },
     },
