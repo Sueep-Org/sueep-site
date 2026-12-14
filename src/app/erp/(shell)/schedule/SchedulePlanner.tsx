@@ -303,6 +303,18 @@ function unitLabelForGroupedChip(p: ScheduleProject): string {
   return p.jobTitle;
 }
 
+function unitRoomSummary(p: Pick<ScheduleProject, "bedrooms" | "bathrooms">) {
+  const rooms = [
+    p.bedrooms == null
+      ? null
+      : `${p.bedrooms} bedroom${p.bedrooms === 1 ? "" : "s"}`,
+    p.bathrooms == null
+      ? null
+      : `${p.bathrooms} bathroom${p.bathrooms === 1 ? "" : "s"}`,
+  ].filter((value): value is string => value !== null);
+  return rooms.length > 0 ? rooms.join(" · ") : null;
+}
+
 /** One turnover unit's chip state for a single calendar day, tagged with
  * whichever of the four existing chip "buckets" it belongs to (plus that
  * bucket's own extras, e.g. role/assignment) — used only to group same-
@@ -2522,24 +2534,51 @@ export function SchedulePlanner({
             {CALENDAR_GROUP_LABEL[calendarSegmentGroup(p.segment)]} ·{" "}
             {dayCellLabel(k)}
           </p>
+          {unitRoomSummary(p) ? (
+            <p className="mt-0.5 text-[10px] text-gray-500">
+              {unitRoomSummary(p)}
+            </p>
+          ) : null}
 
           {/* Notes stay readable after labor is logged or the job is complete;
               this card replaces the editable one once a day has labor. */}
           {existingAssignment?.comment ||
-          existingAssignment?.internalNote ||
+          existingAssignment?.dayNote ||
+          existingAssignment?.externalNote ||
+          (canViewInternalNotes && existingAssignment?.internalNote) ||
           p.requestNotes ? (
             <div className="mt-3 space-y-1.5 border-t border-gray-100 pt-2.5 text-[11px]">
               {existingAssignment?.comment ? (
                 <div>
                   <label className="block text-[10px] font-medium text-gray-500">
-                    Day note
+                    Legacy schedule comment
                   </label>
                   <p className="mt-0.5 whitespace-pre-line text-gray-700">
                     {existingAssignment.comment}
                   </p>
                 </div>
               ) : null}
-              {existingAssignment?.internalNote ? (
+              {existingAssignment?.dayNote ? (
+                <div>
+                  <label className="block text-[10px] font-medium text-gray-500">
+                    Day note
+                  </label>
+                  <p className="mt-0.5 whitespace-pre-line text-gray-700">
+                    {existingAssignment.dayNote}
+                  </p>
+                </div>
+              ) : null}
+              {existingAssignment?.externalNote ? (
+                <div>
+                  <label className="block text-[10px] font-medium text-gray-500">
+                    External note
+                  </label>
+                  <p className="mt-0.5 whitespace-pre-line text-gray-700">
+                    {existingAssignment.externalNote}
+                  </p>
+                </div>
+              ) : null}
+              {canViewInternalNotes && existingAssignment?.internalNote ? (
                 <div>
                   <label className="block text-[10px] font-medium text-amber-700">
                     Internal note
@@ -2748,6 +2787,9 @@ export function SchedulePlanner({
               : null,
         }}
         parentProjectTitle={parentProject?.jobTitle}
+        parentProjectRoomSummary={
+          parentProject ? unitRoomSummary(parentProject) : null
+        }
         assignment={assignment}
         coDays={coDayAssignments.filter((a) => a.changeOrderId === co.id)}
         canSetSubPay={canSetSubPay}
@@ -3373,6 +3415,11 @@ export function SchedulePlanner({
           <p className="mt-0.5 text-[10px] text-gray-400">
             {CALENDAR_GROUP_LABEL[calendarSegmentGroup(p.segment)]}
           </p>
+          {unitRoomSummary(p) ? (
+            <p className="mt-0.5 text-[10px] text-gray-500">
+              {unitRoomSummary(p)}
+            </p>
+          ) : null}
           {p.voidReason ? (
             <div className="mt-2 flex items-center justify-between gap-2 rounded border border-gray-200 bg-gray-50 px-2 py-1.5 text-[10px] text-gray-600">
               <span className="min-w-0">Voided: {p.voidReason}</span>

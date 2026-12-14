@@ -192,6 +192,8 @@ export default async function SchedulePage({ searchParams }: PageProps) {
             otherDescription: true,
             completedScopeItems: true,
             buildingId: true,
+            bedrooms: true,
+            bathrooms: true,
             building: { select: { name: true } },
           },
         },
@@ -1052,6 +1054,8 @@ export default async function SchedulePage({ searchParams }: PageProps) {
         ? contractedTurnoverScope(r.turnoverRequest)
         : null,
       otherScopeDescription: r.turnoverRequest?.otherDescription ?? null,
+      bedrooms: r.turnoverRequest?.bedrooms ?? null,
+      bathrooms: r.turnoverRequest?.bathrooms ?? null,
       requestNotes: requestNotesByProject.get(r.id) || null,
       requesterOptions: [
         ...(requesterOptionsByProject.get(r.id)?.values() ?? []),

@@ -67,6 +67,7 @@ export function CoDayPopover({
   co,
   dateKey,
   parentProjectTitle,
+  parentProjectRoomSummary,
   assignment,
   coDays,
   canSetSubPay = false,
@@ -98,6 +99,7 @@ export function CoDayPopover({
   co: ScheduleChangeOrder;
   dateKey: string;
   parentProjectTitle: string | undefined;
+  parentProjectRoomSummary: string | null;
   assignment: ScheduleCoDayAssignment | undefined;
   /** All of this CO's planned days, to find the visit a day belongs to (see subPay.ts). */
   coDays: ScheduleCoDayAssignment[];
@@ -568,6 +570,11 @@ export function CoDayPopover({
             Project: {parentProjectTitle}
           </p>
         ) : null}
+        {parentProjectRoomSummary ? (
+          <p className="mt-0.5 text-[10px] text-gray-500">
+            {parentProjectRoomSummary}
+          </p>
+        ) : null}
         <p className="mt-0.5 text-[10px] text-gray-400">
           Status: {changeOrderStatusLabel(co.status)}
         </p>
@@ -602,7 +609,9 @@ export function CoDayPopover({
                 contractorName ||
                 assignment.startTime ||
                 assignment.comment ||
-                assignment.internalNote) ? (
+                assignment.dayNote ||
+                assignment.externalNote ||
+                (canViewInternalNotes && assignment.internalNote)) ? (
                 <div className="mt-3 border-t border-gray-100 pt-2.5">
                   <label className="block text-[10px] font-medium text-gray-500">
                     Coverage

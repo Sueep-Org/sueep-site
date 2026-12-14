@@ -137,6 +137,9 @@ export type ScheduleProject = {
   /** What was typed in for this unit's "Other" scope (TurnoverRequest.
    * otherDescription), shown in place of the bare "Other" label. */
   otherScopeDescription: string | null;
+  /** Room counts for a turnover unit; null for non-unit projects/common areas. */
+  bedrooms: number | null;
+  bathrooms: number | null;
   /** Notes the property manager typed on their turnover request (website form or their link) */
   requestNotes: string | null;
   /** Client people who could have asked for a day (portal requesters, project contacts with an email) */
@@ -637,4 +640,3 @@ export function computeProjectSpanMarkersByDay(
 
   return map;
 }
-

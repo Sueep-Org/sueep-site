@@ -1011,6 +1011,8 @@ export default async function ProjectDetailPage({ params }: PageProps) {
             canEdit={!!auth && canEditScheduleNotes(auth.role)}
             canViewInternal={!!auth && canViewInternalScheduleNotes(auth.role)}
             rows={(() => {
+              const canEditNotes =
+                !!auth && canEditScheduleNotes(auth.role);
               const canViewInternal =
                 !!auth && canViewInternalScheduleNotes(auth.role);
               const projectRows: ScheduleNoteRow[] =
@@ -1037,6 +1039,7 @@ export default async function ProjectDetailPage({ params }: PageProps) {
               return [...projectRows, ...coRows]
                 .filter(
                   (row) =>
+                    canEditNotes ||
                     row.dayNote ||
                     row.legacyComment ||
                     row.internalNote ||

@@ -89,3 +89,52 @@ test("removed schedule days restore legacy, day, internal, and external notes se
   assert.match(modal, /initialDayNote,\s*initialInternalNote,\s*initialExternalNote/s);
   assert.match(modal, /useState\(initialExternalNote \?\? ""\)/);
 });
+
+test("completed schedule popovers retain separate notes and unit room counts", () => {
+  const planner = read("src/app/erp/(shell)/schedule/SchedulePlanner.tsx");
+  const coPopover = read("src/app/erp/(shell)/schedule/CoDayPopover.tsx");
+  const schedulePage = read("src/app/erp/(shell)/schedule/page.tsx");
+  const scheduleTypes = read("src/lib/erp/schedule.ts");
+
+  assert.match(planner, /existingAssignment\?\.dayNote/);
+  assert.match(planner, /existingAssignment\?\.externalNote/);
+  assert.match(planner, /canViewInternalNotes && existingAssignment\?\.internalNote/);
+  assert.match(planner, /Legacy schedule comment/);
+  assert.match(coPopover, /assignment\.dayNote/);
+  assert.match(coPopover, /assignment\.externalNote/);
+  assert.match(coPopover, /canViewInternalNotes && assignment\.internalNote/);
+  assert.match(schedulePage, /bedrooms: true,\s*bathrooms: true/);
+  assert.match(schedulePage, /bedrooms: r\.turnoverRequest\?\.bedrooms/);
+  assert.match(schedulePage, /bathrooms: r\.turnoverRequest\?\.bathrooms/);
+  assert.match(scheduleTypes, /bedrooms: number \| null/);
+  assert.match(scheduleTypes, /bathrooms: number \| null/);
+  assert.match(planner, /unitRoomSummary\(p\)/);
+  assert.match(planner, /parentProjectRoomSummary/);
+});
+
+test("project and Change Order schedule notes remain separately editable", () => {
+  const notesSection = read("src/app/erp/(shell)/projects/[id]/ScheduleNotesSection.tsx");
+  const projectPage = read("src/app/erp/(shell)/projects/[id]/page.tsx");
+  const changeOrderPage = read("src/app/erp/(shell)/projects/[id]/change-orders/[changeOrderId]/page.tsx");
+  const projectNotes = read("src/app/api/erp/schedule/day-notes/route.ts");
+  const coNotes = read("src/app/api/erp/schedule/co-day-notes/route.ts");
+  const planner = read("src/app/erp/(shell)/schedule/SchedulePlanner.tsx");
+  const schedulePage = read("src/app/erp/(shell)/schedule/page.tsx");
+
+  assert.match(notesSection, /canEdit \? \(/);
+  assert.match(notesSection, /"dayNote"/);
+  assert.match(notesSection, /"internalNote"/);
+  assert.match(notesSection, /"externalNote"/);
+  assert.match(projectPage, /<ScheduleNotesSection/);
+  assert.match(changeOrderPage, /<ScheduleNotesSection/);
+  assert.match(projectPage, /canEditNotes \|\|/);
+  assert.match(changeOrderPage, /canEditNotes \|\|/);
+  for (const route of [projectNotes, coNotes]) {
+    assert.match(route, /canEditScheduleNotes/);
+    assert.match(route, /noteUpdatedAt/);
+    assert.doesNotMatch(route, /subPayCents|contractValueCents|supervisorContractorId/);
+  }
+  assert.match(schedulePage, /changeOrders: \{ select: \{ id: true \} \}/);
+  assert.match(schedulePage, /plannedDaysByChangeOrder/);
+  assert.match(schedulePage, /changeOrders: changeOrdersByProject\.get/);
+});

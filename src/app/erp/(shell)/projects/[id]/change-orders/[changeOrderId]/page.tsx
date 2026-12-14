@@ -367,29 +367,33 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
         changeOrderId={changeOrderId}
         canEdit={!!auth && canEditScheduleNotes(auth.role)}
         canViewInternal={!!auth && canViewInternalScheduleNotes(auth.role)}
-        rows={scheduleAssignments
-          .map(
-            (row): ScheduleNoteRow => ({
-              id: row.id,
-              dateKey: dayKey(row.date),
-              label: "Change Order schedule",
-              dayNote: row.dayNote,
-              legacyComment: row.comment,
-              internalNote:
-                auth && canViewInternalScheduleNotes(auth.role)
-                  ? row.internalNote
-                  : null,
-              externalNote: row.externalNote,
-            }),
-          )
-          .filter(
-            (row) =>
-              row.dayNote ||
-              row.legacyComment ||
-              row.internalNote ||
-              row.externalNote,
-          )
-          .sort((a, b) => b.dateKey.localeCompare(a.dateKey))}
+        rows={(() => {
+          const canEditNotes =
+            !!auth && canEditScheduleNotes(auth.role);
+          const canViewInternal =
+            !!auth && canViewInternalScheduleNotes(auth.role);
+          return scheduleAssignments
+            .map(
+              (row): ScheduleNoteRow => ({
+                id: row.id,
+                dateKey: dayKey(row.date),
+                label: "Change Order schedule",
+                dayNote: row.dayNote,
+                legacyComment: row.comment,
+                internalNote: canViewInternal ? row.internalNote : null,
+                externalNote: row.externalNote,
+              }),
+            )
+            .filter(
+              (row) =>
+                canEditNotes ||
+                row.dayNote ||
+                row.legacyComment ||
+                row.internalNote ||
+                row.externalNote,
+            )
+            .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+        })()}
       />
     </div>
   );
