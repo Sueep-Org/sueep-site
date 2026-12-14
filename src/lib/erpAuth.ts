@@ -25,6 +25,8 @@ export async function getErpAuth(): Promise<ErpAuthContext | null> {
         rolePresent: Boolean(role),
         uidPresent: Boolean(uid),
         emailPresent: Boolean(email),
+        method: h.get("x-erp-request-method"),
+        apiFamily: h.get("x-erp-api-family"),
       }),
     );
     return null;

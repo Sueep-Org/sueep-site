@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { verifyErpJwtEdge } from "@/lib/erpSessionEdge";
+import { verifyErpJwtEdgeWithReason } from "@/lib/erpSessionEdge";
 import { erpSessionCookieName } from "@/lib/erpSession";
 
 function isAppSubdomain(host: string): boolean {
@@ -73,11 +73,12 @@ export async function middleware(request: NextRequest) {
   if (needsErpAuth) {
     const token = request.cookies.get(erpSessionCookieName)?.value;
     const secret = process.env.ERP_SESSION_SECRET || "";
-    const session = token && secret ? await verifyErpJwtEdge(token, secret) : null;
+    const verification = token ? await verifyErpJwtEdgeWithReason(token, secret) : null;
+    const session = verification?.session ?? null;
     if (!session) {
       if (pathname.startsWith("/api/erp/")) {
         const apiFamily = pathname.split("/")[3] || "unknown";
-        const reason = !token ? "cookie_missing" : !secret ? "session_secret_unavailable" : "token_invalid_or_expired";
+        const reason = token ? verification?.rejectionReason : "cookie_missing";
         console.warn(
           "[ERP auth] request rejected",
           JSON.stringify({
@@ -99,6 +100,10 @@ export async function middleware(request: NextRequest) {
     requestHeaders.set("x-erp-role", session.role);
     requestHeaders.set("x-erp-uid", session.uid);
     requestHeaders.set("x-erp-email", session.email);
+    if (pathname.startsWith("/api/erp/")) {
+      requestHeaders.set("x-erp-request-method", request.method);
+      requestHeaders.set("x-erp-api-family", pathname.split("/")[3] || "unknown");
+    }
 
     const rw = rewriteUrlIfNeeded(request);
     const nextOpts = { request: { headers: requestHeaders } };
