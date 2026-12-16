@@ -133,8 +133,11 @@ export async function findJobDay(contractorId: string, jobKey: string, dateKey: 
   if (!id) return null;
 
   if (kind === "p") {
-    const day = await prisma.projectDayAssignment.findUnique({
-      where: { projectId_date: { projectId: id, date } },
+    const day = await prisma.projectDayAssignment.findFirst({
+      where: { projectId: id, date, supervisorContractorId: contractorId },
+      select: { supervisorContractorId: true, startTime: true, projectManagerUserId: true, subCrewCount: true, subCrewContractorId: true },
+    }) ?? await prisma.projectDayAssignment.findFirst({
+      where: { projectId: id, date },
       select: { supervisorContractorId: true, startTime: true, projectManagerUserId: true, subCrewCount: true, subCrewContractorId: true },
     });
     const lead = day?.supervisorContractorId === contractorId;

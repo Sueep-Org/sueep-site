@@ -44,6 +44,15 @@ export async function removeProjectDay(
     },
   });
   if (!existing) return null;
+  const hasOtherAssignments = (await prisma.projectDayAssignment.count({
+    where: { projectId: existing.projectId, date: existing.date, id: { not: id } },
+  })) > 0;
+  const linkedCrew = hasOtherAssignments
+    ? await prisma.projectWorkerDayAssignment.findMany({
+        where: { dayAssignmentId: id },
+        select: { id: true },
+      })
+    : [];
 
   let removal: RemovalRow | null = null;
   if (opts.reason && opts.reason !== "MISTAKE") {
@@ -75,7 +84,7 @@ export async function removeProjectDay(
   // transaction below wipes them). Removing the planned supervisor event
   // also clears any planned workers for that same project/day, they were
   // only ever assigned in the context of this event.
-  await notifyProjectCrew({
+  if (!hasOtherAssignments || linkedCrew.length > 0) await notifyProjectCrew({
     projectId: existing.projectId,
     dates: [existing.date],
     projectTitle: existing.project.jobTitle,
@@ -85,14 +94,19 @@ export async function removeProjectDay(
     daySovDescriptions: [],
     dayScopeLabels: [],
     cancelled: true,
+    ...(hasOtherAssignments
+      ? { workerAssignmentIds: linkedCrew.map((worker) => worker.id) }
+      : {}),
   });
 
   // A next day surcharge made for this day shouldn't stay on Billing.
   await voidNextDaySurcharges(id).catch((e) => console.error("Voiding next day surcharge failed", { id }, e));
-  await prisma.$transaction([
-    prisma.projectDayAssignment.delete({ where: { id } }),
-    prisma.projectWorkerDayAssignment.deleteMany({ where: { projectId: existing.projectId, date: existing.date } }),
-  ]);
+  await prisma.$transaction(async (tx) => {
+    await tx.projectDayAssignment.delete({ where: { id } });
+    if (!hasOtherAssignments) {
+      await tx.projectWorkerDayAssignment.deleteMany({ where: { projectId: existing.projectId, date: existing.date } });
+    }
+  });
   // A sub with no days left on the job loses the pay set on the calendar.
   if (opts.syncSubPay !== false) await syncScheduleSubPay(existing.projectId);
 

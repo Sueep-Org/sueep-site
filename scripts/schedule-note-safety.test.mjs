@@ -45,6 +45,16 @@ function loadScheduleNoteChanges() {
   return testModule.exports;
 }
 
+function loadProjectDayCrew() {
+  const source = read("src/lib/erp/projectDayCrew.ts");
+  const js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const testModule = { exports: {} };
+  new Function("module", "exports", js)(testModule, testModule.exports);
+  return testModule.exports;
+}
+
 test("PM-level schedule roles can save pay and notes while employee access stays restricted", () => {
   const { canAssignSchedule, canSeeFinancials, canEditScheduleNotes, canViewInternalScheduleNotes, canEditPricing } =
     loadErpAuth();
@@ -124,7 +134,7 @@ test("both assignment upsert routes handle and authorize note fields", () => {
     assert.match(source, /internalNote/);
     assert.match(source, /externalNote/);
   }
-  assert.match(project, /noteChangesByDate\.size > 0/);
+  assert.match(project, /Object\.keys\(noteChanges\)\.length > 0/);
   assert.match(project, /\.\.\.notesForDate\(d\)/);
   assert.match(project, /\.\.\.notesForDate\(date\)/);
   assert.match(changeOrder, /Object\.keys\(noteChanges\)\.length > 0/);
@@ -144,6 +154,131 @@ test("dedicated note endpoints require server authorization and stamp attributio
   }
 });
 
+test("schedule note saves target and verify the exact assignment row", () => {
+  const editor = read("src/app/erp/(shell)/projects/[id]/ScheduleNotesSection.tsx");
+  assert.match(editor, /assignmentId: row\.id/);
+  assert.match(editor, /canViewInternal \? \{ internalNote: row\.internalNote \}/);
+  assert.match(editor, /Saved notes could not be verified/);
+
+  for (const path of [
+    "src/app/api/erp/schedule/day-notes/route.ts",
+    "src/app/api/erp/schedule/co-day-notes/route.ts",
+  ]) {
+    const source = read(path);
+    assert.match(source, /assignmentId/);
+    assert.match(source, /findFirst\(\{\s*where: \{ id: assignmentId/s);
+    assert.match(source, /findUnique\(\{\s*where: \{ id: existing\.id \}/s);
+    assert.match(source, /could not be verified after saving/);
+    assert.match(source, /canViewInternalScheduleNotes/);
+    assert.match(source, /select: \{ id: true, (projectId|changeOrderId): true, date: true/);
+  }
+});
+
+test("project assignments allow multiple jobs per date without changing stored rows", () => {
+  const schema = read("prisma/schema.prisma");
+  const migration = read(
+    "prisma/migrations/20261216150000_allow_project_day_assignments_same_date/migration.sql",
+  );
+  const route = read("src/app/api/erp/schedule/day-assignments/route.ts");
+  const planner = read("src/app/erp/(shell)/schedule/SchedulePlanner.tsx");
+
+  assert.match(schema, /model ProjectDayAssignment[\s\S]*?@@index\(\[projectId, date\]\)/);
+  assert.doesNotMatch(schema, /@@unique\(\[projectId, date\]\)/);
+  assert.match(schema, /dayAssignmentId String\?/);
+  assert.match(schema, /@@unique\(\[projectId, employeeId, date\]\)/);
+  assert.match(schema, /@@unique\(\[projectId, contractorId, date\]\)/);
+  assert.match(migration, /DROP INDEX IF EXISTS "ProjectDayAssignment_projectId_date_key"/);
+  assert.match(migration, /CREATE INDEX IF NOT EXISTS "ProjectDayAssignment_projectId_date_idx"/);
+  assert.match(migration, /ADD COLUMN "dayAssignmentId" TEXT/);
+  assert.match(migration, /SET "dayAssignmentId" = assignment\.id/);
+  assert.match(migration, /HAVING COUNT\(\*\) = 1/);
+  assert.match(migration, /ON DELETE CASCADE ON UPDATE CASCADE/);
+  assert.doesNotMatch(migration, /SET "(?!dayAssignmentId")[^"]+"\s*=/);
+  assert.doesNotMatch(migration, /\bDELETE\s+FROM\b|\bTRUNCATE\b|\bDROP\s+TABLE\b/i);
+  assert.match(route, /projectDayAssignment\.create\(/);
+  assert.match(route, /where: \{ id: existingAssignment\.id \}/);
+  assert.match(route, /where: \{ dayAssignmentId: existingAssignment!\.id \}/);
+  assert.match(route, /dayAssignmentId: saved\.id/);
+  assert.match(planner, /setDayAssignments\(\(prev\) => \[\.\.\.prev, \.\.\.createdDays\]\)/);
+  assert.match(planner, /assignmentId: existing\.id/);
+  assert.match(planner, /renderEventPopover\(k, project, assignment\)/);
+});
+
+test("same-day jobs keep separate crews through edit, move, delete, and conflict checks", () => {
+  const {
+    workersForDayAssignment,
+    moveDayAssignmentWorkers,
+    removeDayAssignmentWorkers,
+    replaceDayAssignmentById,
+    workerAssignmentConflicts,
+    isSameScheduledWorker,
+  } = loadProjectDayCrew();
+  const day = "2026-12-18";
+  const workers = [
+    { id: "wa", projectId: "p1", dayAssignmentId: "job-a", dateKey: day, seriesId: null, employeeId: "e1" },
+    { id: "wb", projectId: "p1", dayAssignmentId: "job-b", dateKey: day, seriesId: null, employeeId: "e2" },
+  ];
+
+  assert.deepEqual(workersForDayAssignment(workers, "p1", day, "job-a").map((w) => w.id), ["wa"]);
+  assert.deepEqual(workersForDayAssignment(workers, "p1", day, "job-b").map((w) => w.id), ["wb"]);
+
+  const editedJobA = workers.map((worker) =>
+    worker.dayAssignmentId === "job-a" ? { ...worker, employeeId: "e3" } : worker,
+  );
+  assert.equal(editedJobA.find((w) => w.id === "wb").employeeId, "e2");
+  const assignmentRows = [
+    { id: "job-a", internalNote: "keep A" },
+    { id: "job-b", internalNote: "keep B" },
+  ];
+  const editedAssignments = replaceDayAssignmentById(assignmentRows, {
+    id: "job-a",
+    internalNote: "updated A",
+  });
+  assert.equal(editedAssignments.find((row) => row.id === "job-a").internalNote, "updated A");
+  assert.equal(editedAssignments.find((row) => row.id === "job-b").internalNote, "keep B");
+
+  const movedJobA = moveDayAssignmentWorkers(workers, "job-a", "2026-12-19");
+  assert.equal(movedJobA.find((w) => w.id === "wa").dateKey, "2026-12-19");
+  assert.equal(movedJobA.find((w) => w.id === "wb").dateKey, day);
+
+  const afterDeleteJobA = removeDayAssignmentWorkers(movedJobA, "p1", "2026-12-19", "job-a", true);
+  assert.deepEqual(afterDeleteJobA.map((w) => w.id), ["wb"]);
+
+  assert.equal(workerAssignmentConflicts("job-a", "job-a"), false);
+  assert.equal(workerAssignmentConflicts("job-a", "job-b"), true);
+  assert.equal(workerAssignmentConflicts(null, "job-a"), true);
+  assert.equal(isSameScheduledWorker(workers[0], "e1", null), true);
+  assert.equal(isSameScheduledWorker(workers[0], "e2", null), false);
+
+  const workerRoute = read("src/app/api/erp/schedule/worker-assignments/route.ts");
+  assert.match(workerRoute, /workerAssignmentConflicts\(existingWorker\.dayAssignmentId, assignmentId\)/);
+  const planner = read("src/app/erp/(shell)/schedule/SchedulePlanner.tsx");
+  assert.match(planner, /dayData\.id !== assignmentId/);
+  assert.match(planner, /workersForDayAssignment\(/);
+  assert.match(planner, /plannedGroupKey\(x\) === groupKey/);
+});
+
+test("change-order detail includes historical project-day notes tagged to that CO", () => {
+  const coPage = read("src/app/erp/(shell)/projects/[id]/change-orders/[changeOrderId]/page.tsx");
+  const notesSection = read("src/app/erp/(shell)/projects/[id]/ScheduleNotesSection.tsx");
+
+  assert.match(coPage, /projectDayAssignment\.findMany\([\s\S]*?changeOrders: \{ some: \{ id: changeOrderId \} \}/);
+  assert.match(coPage, /projectScheduleAssignments\.map/);
+  assert.match(coPage, /ownerType: "project"/);
+  assert.match(coPage, /ownerType: "changeOrder"/);
+  assert.match(notesSection, /row\.ownerType === "changeOrder"/);
+  assert.match(coPage, /canViewInternal \? row\.internalNote : null/);
+  assert.match(coPage, /canEditScheduleNotes\(auth\.role\)/);
+
+  const modal = read("src/app/erp/(shell)/schedule/DayAssignmentModal.tsx");
+  const coPopover = read("src/app/erp/(shell)/schedule/CoDayPopover.tsx");
+  for (const source of [modal, coPopover]) {
+    assert.match(source, /changeOrderId\?: string/);
+    assert.match(source, /date\?: string/);
+    assert.match(source, /could not be verified after saving/);
+  }
+});
+
 test("external PM view selects externalNote only and project synchronization reads assignment rows", () => {
   const pmCalendarLoader = read("src/lib/erp/propertyManagerCalendar.ts");
   assert.match(pmCalendarLoader, /externalNote: true/);
@@ -158,6 +293,8 @@ test("external PM view selects externalNote only and project synchronization rea
 
   const externalRequest = read("src/app/api/external/project-requests/route.ts");
   assert.match(externalRequest, /externalNote/);
+  assert.match(externalRequest, /const existingAssignment = requester\.requesterEmail/);
+  assert.match(externalRequest, /where: \{ projectId, date, requesterEmail: requester\.requesterEmail \}/);
 });
 
 test("legacy comment is not rewritten by schedule note endpoints", () => {

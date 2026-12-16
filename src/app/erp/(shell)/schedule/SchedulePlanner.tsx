@@ -5,6 +5,13 @@ import { useAppLists } from "@/app/components/AppListsProvider";
 import { useRouter, useSearchParams } from "next/navigation";
 import { changedScheduleNoteValues } from "@/lib/erp/scheduleNoteChanges";
 import {
+  moveDayAssignmentWorkers,
+  isSameScheduledWorker,
+  removeDayAssignmentWorkers,
+  replaceDayAssignmentById,
+  workersForDayAssignment,
+} from "@/lib/erp/projectDayCrew";
+import {
   Fragment,
   useEffect,
   useMemo,
@@ -385,14 +392,6 @@ function plannedWork(
     [...a.changeOrderIds].sort(),
     (a.comment ?? "").trim(),
   ]);
-}
-
-/** Two notes on one day: the second added under the first unless it's already there. */
-function mergeNotes(base: string | null, extra: string | null): string | null {
-  const b = (base ?? "").trim();
-  const e = (extra ?? "").trim();
-  if (!e || b.includes(e)) return b || null;
-  return b ? `${b}\n${e}` : e;
 }
 
 function laneEntryKey(e: LaneEntry): string {
@@ -1407,6 +1406,14 @@ export function SchedulePlanner({
     note: string,
   ) {
     const assignment = dayAssignments.find((a) => a.id === id);
+    const hasSiblingAssignment =
+      !!assignment &&
+      dayAssignments.some(
+        (a) =>
+          a.projectId === assignment.projectId &&
+          a.dateKey === assignment.dateKey &&
+          a.id !== id,
+      );
     setDeletingAssignmentId(id);
     const previous = dayAssignments;
     setDayAssignments((prev) => prev.filter((a) => a.id !== id));
@@ -1446,6 +1453,26 @@ export function SchedulePlanner({
             dayExternalNote: assignment.externalNote,
           },
         ]);
+      }
+      if (assignment && !hasSiblingAssignment) {
+        setWorkerAssignments((prev) =>
+          prev.filter(
+            (worker) =>
+              worker.projectId !== assignment.projectId ||
+              worker.dateKey !== assignment.dateKey,
+          ),
+        );
+      }
+      if (assignment && hasSiblingAssignment) {
+        setWorkerAssignments((prev) =>
+          removeDayAssignmentWorkers(
+            prev,
+            assignment.projectId,
+            assignment.dateKey,
+            assignment.id,
+            true,
+          ),
+        );
       }
     } catch {
       setDayAssignments(previous);
@@ -1683,26 +1710,30 @@ export function SchedulePlanner({
     assignment?: ScheduleDayAssignment,
     role?: "start" | "end",
   ) {
-    setEventPopoverKey(`${k}:${p.id}`);
+    const da =
+      assignment ??
+      dayAssignments.find((a) => a.dateKey === k && a.projectId === p.id);
+    setEventPopoverKey(`${k}:${p.id}:${da?.id ?? ""}`);
     setEventRole(role ?? null);
     if (assignment) {
       setEventKind("planned");
       setEventAssignmentId(assignment.id);
-      const run = plannedRunKeys(assignment.projectId, assignment.dateKey);
+      const run = plannedRunKeys(
+        assignment.projectId,
+        assignment.dateKey,
+        assignment.id,
+      );
       setEventPlannedDate(run[0]!);
       setEventPlannedEndDate(run[run.length - 1]!);
     } else {
       setEventKind("project");
-      setEventAssignmentId(null);
+      setEventAssignmentId(da?.id ?? null);
       setEventPlannedDate("");
       setEventPlannedEndDate("");
     }
     setEventStartDate(p.projectDate ? p.projectDate.slice(0, 10) : "");
     setEventEndDate(p.projectEndDate ? p.projectEndDate.slice(0, 10) : "");
     setEventError("");
-    const da =
-      assignment ??
-      dayAssignments.find((a) => a.dateKey === k && a.projectId === p.id);
     setEventDaySupervisorId(da?.supervisorUserId ?? currentSupervisorId(p));
     setEventDayPmId(da?.projectManagerUserId ?? "");
     setEventDaySupervisorContractorId(da?.supervisorContractorId ?? "");
@@ -1729,12 +1760,8 @@ export function SchedulePlanner({
     setApplyCrewResult(null);
   }
 
-  // Moves and/or retimes a planned (ProjectDayAssignment), shared by the
-  // event card's "Save planned date" button and drag-and-drop on the month
-  // calendar. Supervisor/PM carry over unchanged. Day-assignments POST is an
-  // upsert keyed by (projectId, date), so when the date is unchanged this
-  // just updates the same row's time in place; only an actual date change
-  // needs the create-on-new-date + migrate-workers + delete-old-row dance.
+  // Moves and/or retimes one planned assignment. An unchanged date updates
+  // that row by ID; moving creates the new row before removing the old one.
   async function movePlannedAssignment(
     projectId: string,
     assignmentId: string,
@@ -1765,6 +1792,7 @@ export function SchedulePlanner({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           projectId,
+          assignmentId,
           date: toK,
           supervisorUserId: existingAssignment.supervisorUserId || undefined,
           projectManagerUserId:
@@ -1789,63 +1817,22 @@ export function SchedulePlanner({
       });
       const dayData = (await dayRes.json().catch(() => ({}))) as {
         id?: string;
+        projectId?: string;
+        date?: string;
         error?: string;
       };
-      if (!dayRes.ok || !dayData.id)
+      if (
+        !dayRes.ok ||
+        !dayData.id ||
+        dayData.id !== assignmentId ||
+        dayData.projectId !== projectId ||
+        dayData.date?.slice(0, 10) !== toK
+      )
         return { ok: false, error: dayData.error || "Failed to save" };
 
       const dateChanged = toK !== fromK;
-      const newWorkers: ScheduleWorkerAssignment[] = [];
-      if (dateChanged) {
-        const oldWorkers = workerAssignments.filter(
-          (w) => w.dateKey === fromK && w.projectId === projectId,
-        );
-        for (const w of oldWorkers) {
-          const wRes = await fetch("/api/erp/schedule/worker-assignments", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              projectId,
-              employeeId: w.employeeId || undefined,
-              contractorId: w.contractorId || undefined,
-              date: toK,
-              assignedSovItemId: w.assignedSovItemId,
-              assignedScopeItem: w.assignedScopeItem,
-            }),
-          });
-          const wData = (await wRes.json().catch(() => ({}))) as {
-            id?: string;
-          };
-          if (wRes.ok && wData.id) {
-            newWorkers.push({
-              id: wData.id,
-              projectId,
-              employeeId: w.employeeId,
-              contractorId: w.contractorId,
-              dateKey: toK,
-              seriesId: null,
-              assignedSovItemId: w.assignedSovItemId,
-              assignedScopeItem: w.assignedScopeItem,
-            });
-          }
-        }
-
-        // Deletes the old-date row and (per that route) clears worker
-        // assignments still dated to the old day — safe to run after the
-        // above since the carried-over workers now live on toK instead.
-        await fetch(`/api/erp/schedule/day-assignments/${assignmentId}`, {
-          method: "DELETE",
-        });
-      }
-
-      setDayAssignments((prev) => [
-        ...prev.filter(
-          (a) =>
-            a.id !== assignmentId &&
-            a.id !== dayData.id &&
-            !(a.projectId === projectId && a.dateKey === toK),
-        ),
-        {
+      setDayAssignments((prev) =>
+        replaceDayAssignmentById(prev, {
           id: dayData.id!,
           projectId,
           dateKey: toK,
@@ -1864,14 +1851,11 @@ export function SchedulePlanner({
           externalNote: existingAssignment.externalNote,
           requesterName: existingAssignment.requesterName,
           requesterEmail: existingAssignment.requesterEmail,
-        },
-      ]);
+        }),
+      );
       if (dateChanged) {
         setWorkerAssignments((prev) => [
-          ...prev.filter(
-            (w) => !(w.dateKey === fromK && w.projectId === projectId),
-          ),
-          ...newWorkers,
+          ...moveDayAssignmentWorkers(prev, assignmentId, toK),
         ]);
         // Notify the supervisor/PM this was moved — same rule as a plain
         // project-date reschedule (see PATCH /api/erp/projects/[id]), just
@@ -2014,18 +1998,20 @@ export function SchedulePlanner({
   function plannedRunKeys(
     projectId: string,
     k: string,
-    work?: string,
+    assignmentId?: string,
   ): string[] {
-    const own =
-      work ??
-      dayAssignments.find((a) => a.projectId === projectId && a.dateKey === k);
-    const sig = typeof own === "string" ? own : own ? plannedWork(own) : null;
+    const own = assignmentId
+      ? dayAssignments.find((a) => a.id === assignmentId)
+      : dayAssignments.find(
+          (a) => a.projectId === projectId && a.dateKey === k,
+        );
+    const sig = own ? plannedGroupKey(own) : null;
     const planned = new Set(
       dayAssignments
         .filter(
           (a) =>
             a.projectId === projectId &&
-            (sig === null || plannedWork(a) === sig),
+            (sig === null || plannedGroupKey(a) === sig),
         )
         .map((a) => a.dateKey),
     );
@@ -2036,6 +2022,20 @@ export function SchedulePlanner({
     return Array.from({ length: daysBetween(first, last) + 1 }, (_, i) =>
       addDaysKey(first, i),
     );
+  }
+
+  function plannedGroupKey(assignment: ScheduleDayAssignment): string {
+    const signature = plannedWork(assignment);
+    const matchingIds = dayAssignments
+      .filter(
+        (a) =>
+          a.projectId === assignment.projectId &&
+          a.dateKey === assignment.dateKey &&
+          plannedWork(a) === signature,
+      )
+      .map((a) => a.id)
+      .sort();
+    return `${assignment.seriesId ?? signature}:${matchingIds.indexOf(assignment.id)}`;
   }
 
   // Saves a planned card's date range, for this day's work only. One empty
@@ -2051,22 +2051,13 @@ export function SchedulePlanner({
   ): Promise<boolean> {
     const from = eventPlannedDate;
     const to = eventPlannedEndDate || from;
-    const runKeys = plannedRunKeys(projectId, oldK, plannedWork(a));
+    const runKeys = plannedRunKeys(projectId, oldK, a.id);
     const targetKeys = Array.from(
       { length: daysBetween(from, to) + 1 },
       (_, i) => addDaysKey(from, i),
     );
     if (runKeys.join() === targetKeys.join()) return true;
-    const otherWorkOn = (k: string) =>
-      dayAssignments.find(
-        (x) =>
-          x.projectId === projectId &&
-          x.dateKey === k &&
-          x.id !== a.id &&
-          !runKeys.includes(k),
-      );
-
-    if (runKeys.length === 1 && targetKeys.length === 1 && !otherWorkOn(from)) {
+    if (runKeys.length === 1 && targetKeys.length === 1) {
       const result = await movePlannedAssignment(
         projectId,
         a.id,
@@ -2084,105 +2075,15 @@ export function SchedulePlanner({
     }
 
     try {
-      const crew = workerAssignments.filter(
-        (w) => w.projectId === projectId && w.dateKey === oldK,
+      const crew = workersForDayAssignment(
+        workerAssignments,
+        projectId,
+        oldK,
+        a.id,
       );
       const createdDays: ScheduleDayAssignment[] = [];
       const createdCrew: ScheduleWorkerAssignment[] = [];
-      const mergedDays: ScheduleDayAssignment[] = [];
       for (const k of targetKeys.filter((k) => !runKeys.includes(k))) {
-        const other = otherWorkOn(k);
-        if (other) {
-          // Different work already on this day: add this work to it, keep its coverage and times.
-          const union = (x: string[], y: string[]) => [
-            ...new Set([...x, ...y]),
-          ];
-          const merged: ScheduleDayAssignment = {
-            ...other,
-            sovItemIds: union(other.sovItemIds, a.sovItemIds),
-            scopeItems: union(other.scopeItems, a.scopeItems),
-            changeOrderIds: union(other.changeOrderIds, a.changeOrderIds),
-            comment: mergeNotes(other.comment, a.comment),
-            dayNote: mergeNotes(other.dayNote, a.dayNote),
-            internalNote: mergeNotes(other.internalNote, a.internalNote),
-            externalNote: mergeNotes(other.externalNote, a.externalNote),
-            requesterName: other.requesterEmail
-              ? other.requesterName
-              : a.requesterName,
-            requesterEmail: other.requesterEmail || a.requesterEmail,
-          };
-          const res = await fetch("/api/erp/schedule/day-assignments", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              projectId,
-              date: k,
-              supervisorUserId: other.supervisorUserId || undefined,
-              projectManagerUserId: other.projectManagerUserId || undefined,
-              supervisorContractorId: other.supervisorContractorId || undefined,
-              startTime: other.startTime || undefined,
-              endTime: other.endTime || undefined,
-              sovItemIds:
-                merged.sovItemIds.length > 0 ? merged.sovItemIds : undefined,
-              scopeItems:
-                merged.scopeItems.length > 0 ? merged.scopeItems : undefined,
-              changeOrderIds:
-                merged.changeOrderIds.length > 0
-                  ? merged.changeOrderIds
-                  : undefined,
-              comment: merged.comment || undefined,
-              dayNote: merged.dayNote || undefined,
-              internalNote: merged.internalNote ?? "",
-              externalNote: merged.externalNote || undefined,
-              requesterName: merged.requesterName ?? "",
-              requesterEmail: merged.requesterEmail ?? "",
-            }),
-          });
-          const data = (await res.json().catch(() => ({}))) as {
-            id?: string;
-            error?: string;
-          };
-          if (!res.ok)
-            throw new Error(data.error || "Failed to add the work to a day");
-          mergedDays.push({ ...merged, id: data.id ?? other.id });
-          // This work's crew joins that day too, skipping anyone already on it.
-          const there = workerAssignments.filter(
-            (w) => w.projectId === projectId && w.dateKey === k,
-          );
-          for (const w of crew) {
-            if (
-              there.some(
-                (t) =>
-                  (w.employeeId && t.employeeId === w.employeeId) ||
-                  (w.contractorId && t.contractorId === w.contractorId),
-              )
-            )
-              continue;
-            const wRes = await fetch("/api/erp/schedule/worker-assignments", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
-                projectId,
-                employeeId: w.employeeId || undefined,
-                contractorId: w.contractorId || undefined,
-                date: k,
-                assignedSovItemId: w.assignedSovItemId,
-                assignedScopeItem: w.assignedScopeItem,
-              }),
-            });
-            const wData = (await wRes.json().catch(() => ({}))) as {
-              id?: string;
-            };
-            if (wRes.ok && wData.id)
-              createdCrew.push({
-                ...w,
-                id: wData.id,
-                dateKey: k,
-                seriesId: null,
-              });
-          }
-          continue;
-        }
         const res = await fetch("/api/erp/schedule/day-assignments", {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -2208,10 +2109,28 @@ export function SchedulePlanner({
         });
         const data = (await res.json().catch(() => ({}))) as {
           id?: string;
+          projectId?: string;
+          date?: string;
+          dayNote?: string | null;
+          internalNote?: string | null;
+          externalNote?: string | null;
           error?: string;
         };
-        if (!res.ok || !data.id)
-          throw new Error(data.error || "Failed to add a day");
+        if (
+          !res.ok ||
+          !data.id ||
+          data.projectId !== projectId ||
+          data.date?.slice(0, 10) !== k ||
+          data.dayNote !== (a.dayNote || null) ||
+          data.externalNote !== (a.externalNote || null) ||
+          (canViewInternalNotes &&
+            data.internalNote !== (a.internalNote || null))
+        ) {
+          throw new Error(
+            data.error ||
+              "Schedule assignment could not be verified after saving",
+          );
+        }
         createdDays.push({ ...a, id: data.id, dateKey: k, seriesId: null });
         for (const w of crew) {
           const wRes = await fetch("/api/erp/schedule/worker-assignments", {
@@ -2219,6 +2138,7 @@ export function SchedulePlanner({
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               projectId,
+              dayAssignmentId: data.id,
               employeeId: w.employeeId || undefined,
               contractorId: w.contractorId || undefined,
               date: k,
@@ -2228,42 +2148,46 @@ export function SchedulePlanner({
           });
           const wData = (await wRes.json().catch(() => ({}))) as {
             id?: string;
+            error?: string;
           };
-          if (wRes.ok && wData.id)
-            createdCrew.push({
-              ...w,
-              id: wData.id,
-              dateKey: k,
-              seriesId: null,
-            });
+          if (!wRes.ok || !wData.id)
+            throw new Error(
+              wData.error || "Failed to save the assignment's crew",
+            );
+          createdCrew.push({
+            ...w,
+            id: wData.id,
+            dateKey: k,
+            dayAssignmentId: data.id,
+            seriesId: null,
+          });
         }
       }
-      setDayAssignments((prev) => [
-        ...prev.filter(
-          (x) =>
-            !mergedDays.some(
-              (m) => m.projectId === x.projectId && m.dateKey === x.dateKey,
-            ),
-        ),
-        ...mergedDays,
-        ...createdDays,
-      ]);
+      setDayAssignments((prev) => [...prev, ...createdDays]);
       setWorkerAssignments((prev) => [...prev, ...createdCrew]);
 
       // Days dropped from the range (the route clears their crew too).
       const removed = runKeys.filter((k) => !targetKeys.includes(k));
       for (const k of removed) {
+        const groupKey = plannedGroupKey(a);
         const row = dayAssignments.find(
-          (x) => x.projectId === projectId && x.dateKey === k,
+          (x) =>
+            x.projectId === projectId &&
+            x.dateKey === k &&
+            plannedGroupKey(x) === groupKey,
         );
         if (!row) continue;
         const res = await fetch(`/api/erp/schedule/day-assignments/${row.id}`, {
           method: "DELETE",
         });
         if (!res.ok) throw new Error("Failed to remove a day");
+        const hasSibling = dayAssignments.some(
+          (x) =>
+            x.projectId === projectId && x.dateKey === k && x.id !== row.id,
+        );
         setDayAssignments((prev) => prev.filter((x) => x.id !== row.id));
         setWorkerAssignments((prev) =>
-          prev.filter((w) => !(w.projectId === projectId && w.dateKey === k)),
+          removeDayAssignmentWorkers(prev, projectId, k, row.id, hasSibling),
         );
       }
       return true;
@@ -2836,9 +2760,11 @@ export function SchedulePlanner({
     projectId: string,
   ): Promise<{ ok: boolean; row: ScheduleDayAssignment | null }> {
     setEventDayError("");
-    const existing = dayAssignments.find(
-      (a) => a.dateKey === k && a.projectId === projectId,
-    );
+    const existing = eventAssignmentId
+      ? dayAssignments.find(
+          (a) => a.id === eventAssignmentId && a.projectId === projectId,
+        )
+      : undefined;
     const same = (x: string[], y: string[]) =>
       [...x].sort().join() === [...y].sort().join();
     const proj = projects.find((x) => x.id === projectId);
@@ -2897,6 +2823,10 @@ export function SchedulePlanner({
       !hasCoverage
     ) {
       if (!existing) return { ok: true, row: null };
+      const hasSiblingAssignment = dayAssignments.some(
+        (a) =>
+          a.projectId === projectId && a.dateKey === k && a.id !== existing.id,
+      );
       setEventDaySaving(true);
       try {
         const res = await fetch(
@@ -2905,6 +2835,15 @@ export function SchedulePlanner({
         );
         if (!res.ok) throw new Error("Failed to clear");
         setDayAssignments((prev) => prev.filter((a) => a.id !== existing.id));
+        setWorkerAssignments((prev) =>
+          removeDayAssignmentWorkers(
+            prev,
+            projectId,
+            k,
+            existing.id,
+            hasSiblingAssignment,
+          ),
+        );
         return { ok: true, row: null };
       } catch {
         setEventDayError("Failed to clear");
@@ -2934,6 +2873,7 @@ export function SchedulePlanner({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           projectId,
+          ...(existing ? { assignmentId: existing.id } : {}),
           date: k,
           supervisorUserId: eventDaySupervisorId || undefined,
           projectManagerUserId: eventDayPmId || undefined,
@@ -2957,12 +2897,38 @@ export function SchedulePlanner({
       });
       const data = (await res.json().catch(() => ({}))) as {
         id?: string;
+        projectId?: string;
+        date?: string;
         error?: string;
         requesterName?: string | null;
         requesterEmail?: string | null;
         subPay?: string | null;
+        dayNote?: string | null;
+        internalNote?: string | null;
+        externalNote?: string | null;
       };
-      if (!res.ok) throw new Error(data.error || "Failed to save");
+      if (
+        !res.ok ||
+        !data.id ||
+        data.projectId !== projectId ||
+        data.date?.slice(0, 10) !== k
+      ) {
+        throw new Error(
+          data.error ||
+            "Schedule assignment could not be verified after saving",
+        );
+      }
+      if (
+        (existing && data.id !== existing.id) ||
+        data.dayNote !== (eventDayNote.trim() || null) ||
+        data.externalNote !== (eventExternalNote.trim() || null) ||
+        (canViewInternalNotes &&
+          data.internalNote !== (eventInternalNote.trim() || null))
+      ) {
+        throw new Error(
+          "Schedule assignment could not be verified after saving",
+        );
+      }
       if (sendPay && data.subPay !== "set-elsewhere")
         setSubPayOverrides((o) => ({
           ...o,
@@ -2993,12 +2959,7 @@ export function SchedulePlanner({
           requesterEmail: data.requesterEmail ?? null,
         };
         const saved = row;
-        setDayAssignments((prev) => [
-          ...prev.filter(
-            (a) => !(a.dateKey === k && a.projectId === projectId),
-          ),
-          saved,
-        ]);
+        setDayAssignments((prev) => replaceDayAssignmentById(prev, saved));
       }
       // Assigning a supervisor here also sets it as the project's overall
       // supervisor server-side (see the day-assignments route) — mirror that
@@ -3025,10 +2986,21 @@ export function SchedulePlanner({
     workerId: string,
   ) {
     return workerAssignments.filter((a) => {
-      if (a.dateKey !== k || a.projectId === projectId) return false;
-      return type === "employee"
-        ? a.employeeId === workerId
-        : a.contractorId === workerId;
+      if (a.dateKey !== k) return false;
+      if (
+        !isSameScheduledWorker(
+          a,
+          type === "employee" ? workerId : null,
+          type === "contractor" ? workerId : null,
+        )
+      )
+        return false;
+      if (a.projectId === projectId) {
+        return eventAssignmentId
+          ? a.dayAssignmentId !== eventAssignmentId
+          : a.dayAssignmentId != null;
+      }
+      return true;
     });
   }
 
@@ -3228,6 +3200,7 @@ export function SchedulePlanner({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           projectId,
+          ...(eventAssignmentId ? { dayAssignmentId: eventAssignmentId } : {}),
           employeeId:
             eventWorkerType === "employee" ? eventWorkerId : undefined,
           contractorId:
@@ -3249,6 +3222,7 @@ export function SchedulePlanner({
           {
             id: data.id!,
             projectId,
+            dayAssignmentId: eventAssignmentId,
             employeeId: eventWorkerType === "employee" ? eventWorkerId : null,
             contractorId:
               eventWorkerType === "contractor" ? eventWorkerId : null,
@@ -3357,11 +3331,22 @@ export function SchedulePlanner({
     }
   }
 
-  function renderEventPopover(k: string, p: ScheduleProject) {
-    if (eventPopoverKey !== `${k}:${p.id}`) return null;
+  function renderEventPopover(
+    k: string,
+    p: ScheduleProject,
+    assignment?: ScheduleDayAssignment,
+  ) {
+    const eventDayAssignment =
+      assignment ??
+      dayAssignments.find((a) => a.dateKey === k && a.projectId === p.id);
+    if (eventPopoverKey !== `${k}:${p.id}:${eventDayAssignment?.id ?? ""}`)
+      return null;
 
-    const dayWorkers = workerAssignments.filter(
-      (a) => a.dateKey === k && a.projectId === p.id,
+    const dayWorkers = workersForDayAssignment(
+      workerAssignments,
+      p.id,
+      k,
+      eventDayAssignment?.id ?? null,
     );
     const isTurnover =
       calendarSegmentGroup(p.segment) === "JANITORIAL_TURNOVER_REQUESTS";
@@ -3373,9 +3358,6 @@ export function SchedulePlanner({
     // Same day-specific supervisor handleApplyCrewToBuilding itself reads
     // (not currentSupervisorId(p), which is the project's own default —
     // this is the actual per-day override, if any).
-    const eventDayAssignment = dayAssignments.find(
-      (a) => a.dateKey === k && a.projectId === p.id,
-    );
     const hasSupervisorThisDay = !!(
       eventDayAssignment?.supervisorUserId ??
       eventDayAssignment?.projectManagerUserId ??
@@ -4940,7 +4922,10 @@ export function SchedulePlanner({
     // nothing over just showing it, so only buildings with 2+
     // turnover entries this day actually group.
     const buildingGroups = Array.from(turnoverEntriesByBuilding.entries())
-      .filter(([, entries]) => entries.length >= 2)
+      .filter(
+        ([, entries]) =>
+          new Set(entries.map((entry) => entry.project.id)).size >= 2,
+      )
       .map(([buildingId, entries]) => ({
         buildingId,
         buildingName: entries[0]!.project.buildingName ?? "Building",
@@ -5076,7 +5061,7 @@ export function SchedulePlanner({
   for (const week of matrix) {
     const keys = week.map((cell) => dayKey(cell));
     const lastDay = keys.length - 1;
-    // One chip per project per day: the first of its own chips that day.
+    // Planned rows retain their own lane keys; other project markers remain one per project.
     const projectChipsByDay = keys.map((k) => {
       const lists = dayListsByKey.get(k)!;
       const byProject = new Map<string, LaneEntry>();
@@ -5092,9 +5077,13 @@ export function SchedulePlanner({
       lists.dayProjectsUngrouped.forEach((project) =>
         add({ kind: "confirmed", project }),
       );
-      lists.dayPlannedUngrouped.forEach(({ assignment, project }) =>
-        add({ kind: "planned", assignment, project }),
-      );
+      lists.dayPlannedUngrouped.forEach(({ assignment, project }) => {
+        byProject.set(`planned:${project.id}:${plannedGroupKey(assignment)}`, {
+          kind: "planned",
+          assignment,
+          project,
+        });
+      });
       // A day with only the project's change order still joins its bar; that
       // piece keeps the dashed "not otherwise scheduled" look.
       lists.orphanedJanitorialUnitsUngrouped.forEach((project) =>
@@ -5196,6 +5185,8 @@ export function SchedulePlanner({
 
     const blocks: Block[] = [];
     for (const run of runsOf(projectChipsByDay, 0, lastDay, 2)) {
+      const entry = projectChipsByDay[run.start]!.get(run.id)!;
+      if (!("project" in entry)) continue;
       const line: Block = {
         start: run.start,
         end: run.end,
@@ -5209,7 +5200,7 @@ export function SchedulePlanner({
             );
         },
       };
-      blocks.push(withChangeOrders(line, run.id, 0));
+      blocks.push(withChangeOrders(line, entry.project.id, 0));
     }
     for (const run of runsOf(groupsByDay, 0, lastDay, 2)) {
       const runKeys = keys.slice(run.start, run.end + 1);
@@ -5219,17 +5210,26 @@ export function SchedulePlanner({
       const unitsByDay = keys.map((_, d) => {
         const byProject = new Map<string, TurnoverEntry>();
         for (const e of groupsByDay[d]!.get(run.id)?.entries ?? []) {
-          if (!byProject.has(e.project.id)) byProject.set(e.project.id, e);
+          const entryKey =
+            e.kind === "planned"
+              ? `planned:${e.project.id}:${plannedGroupKey(e.assignment)}`
+              : e.project.id;
+          if (!byProject.has(entryKey)) byProject.set(entryKey, e);
         }
         return byProject;
       });
-      const unitCount = new Set(unitsByDay.flatMap((m) => [...m.keys()])).size;
+      const unitCount = new Set(
+        unitsByDay.flatMap((m) =>
+          [...m.values()].map((entry) => entry.project.id),
+        ),
+      ).size;
       // Unit lines under an open bar: a unit on back-to-back days as its own
       // bar, a one-day unit as a plain chip, each with its COs right below.
       const units = pack(
         expanded
-          ? runsOf(unitsByDay, run.start, run.end, 1).map((unitRun) =>
-              withChangeOrders(
+          ? runsOf(unitsByDay, run.start, run.end, 1).map((unitRun) => {
+              const entry = unitsByDay[unitRun.start]!.get(unitRun.id)!;
+              return withChangeOrders(
                 {
                   start: unitRun.start,
                   end: unitRun.end,
@@ -5249,10 +5249,10 @@ export function SchedulePlanner({
                     }
                   },
                 },
-                unitRun.id,
+                entry.project.id,
                 12,
-              ),
-            )
+              );
+            })
           : [],
       );
       blocks.push({
@@ -6290,7 +6290,7 @@ export function SchedulePlanner({
                                 barDaysDone("p", project.id, k, seg),
                             )
                           : null}
-                        {renderEventPopover(k, project)}
+                        {renderEventPopover(k, project, assignment)}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -7217,9 +7217,7 @@ export function SchedulePlanner({
               ? restoredInternalNote(restoringRemoval)
               : undefined
           }
-          initialExternalNote={
-            restoringRemoval?.dayExternalNote ?? undefined
-          }
+          initialExternalNote={restoringRemoval?.dayExternalNote ?? undefined}
           onClose={() => {
             setOpenDayKey(null);
             setOpenDayInitialProjectId(null);

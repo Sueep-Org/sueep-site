@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getErpAuth, canEditScheduleNotes } from "@/lib/erpAuth";
+import {
+  getErpAuth,
+  canEditScheduleNotes,
+  canViewInternalScheduleNotes,
+} from "@/lib/erpAuth";
 
 export async function POST(req: Request) {
   const auth = await getErpAuth();
@@ -16,13 +20,22 @@ export async function POST(req: Request) {
   }
 
   const changeOrderId = String(body.changeOrderId || "").trim();
+  const assignmentId = String(body.assignmentId || "").trim();
   const dateRaw = String(body.date || "").trim();
-  if (!changeOrderId || !dateRaw) return NextResponse.json({ error: "changeOrderId and date are required" }, { status: 400 });
+  if (!changeOrderId || !assignmentId || !dateRaw) return NextResponse.json({ error: "changeOrderId, assignmentId and date are required" }, { status: 400 });
   const date = new Date(`${dateRaw}T00:00:00.000Z`);
   if (Number.isNaN(date.getTime())) return NextResponse.json({ error: "Invalid date" }, { status: 400 });
 
   const changeOrder = await prisma.projectChangeOrder.findUnique({ where: { id: changeOrderId }, select: { id: true } });
   if (!changeOrder) return NextResponse.json({ error: "Change order not found" }, { status: 404 });
+  if (Object.hasOwn(body, "internalNote") && !canViewInternalScheduleNotes(auth.role)) {
+    return NextResponse.json({ error: "Not allowed to edit internal notes" }, { status: 403 });
+  }
+  for (const field of ["dayNote", "internalNote", "externalNote"] as const) {
+    if (Object.hasOwn(body, field) && typeof body[field] !== "string" && body[field] !== null) {
+      return NextResponse.json({ error: `Invalid ${field}` }, { status: 400 });
+    }
+  }
 
   const [currentUser, employee] = await Promise.all([
     prisma.erpUser.findUnique({ where: { firebaseUid: auth.uid }, select: { id: true } }),
@@ -30,21 +43,34 @@ export async function POST(req: Request) {
   ]);
   const noteUpdatedByName = employee ? `${employee.firstName} ${employee.lastName}`.trim() : auth.email;
 
-  const data = {
-    dayNote: typeof body.dayNote === "string" ? body.dayNote.trim() || null : undefined,
-    internalNote: typeof body.internalNote === "string" ? body.internalNote.trim() || null : undefined,
-    externalNote: typeof body.externalNote === "string" ? body.externalNote.trim() || null : undefined,
-    noteUpdatedAt: new Date(),
-    noteUpdatedByUserId: currentUser?.id ?? null,
-    noteUpdatedByName,
+  const noteValues = {
+    ...(Object.hasOwn(body, "dayNote") ? { dayNote: typeof body.dayNote === "string" ? body.dayNote.trim() || null : null } : {}),
+    ...(Object.hasOwn(body, "internalNote") ? { internalNote: typeof body.internalNote === "string" ? body.internalNote.trim() || null : null } : {}),
+    ...(Object.hasOwn(body, "externalNote") ? { externalNote: typeof body.externalNote === "string" ? body.externalNote.trim() || null : null } : {}),
   };
-
-  const existing = await prisma.changeOrderDayAssignment.findUnique({
-    where: { changeOrderId_date: { changeOrderId, date } },
+  if (Object.keys(noteValues).length === 0) return NextResponse.json({ error: "At least one note field is required" }, { status: 400 });
+  const existing = await prisma.changeOrderDayAssignment.findFirst({
+    where: { id: assignmentId, changeOrderId, date },
+    select: { id: true },
   });
-  const assignment = existing
-    ? await prisma.changeOrderDayAssignment.update({ where: { id: existing.id }, data })
-    : await prisma.changeOrderDayAssignment.create({ data: { changeOrderId, date, ...data } });
+  if (!existing) return NextResponse.json({ error: "Change order schedule assignment not found" }, { status: 404 });
 
-  return NextResponse.json(assignment, { status: 200 });
+  await prisma.changeOrderDayAssignment.update({
+    where: { id: existing.id },
+    data: {
+      ...noteValues,
+      noteUpdatedAt: new Date(),
+      noteUpdatedByUserId: currentUser?.id ?? null,
+      noteUpdatedByName,
+    },
+  });
+  const assignment = await prisma.changeOrderDayAssignment.findUnique({
+    where: { id: existing.id },
+    select: { id: true, changeOrderId: true, date: true, dayNote: true, internalNote: true, externalNote: true },
+  });
+  if (!assignment || Object.entries(noteValues).some(([field, value]) => assignment[field as keyof typeof assignment] !== value)) {
+    return NextResponse.json({ error: "Schedule notes could not be verified after saving" }, { status: 500 });
+  }
+
+  return NextResponse.json({ assignment }, { status: 200 });
 }

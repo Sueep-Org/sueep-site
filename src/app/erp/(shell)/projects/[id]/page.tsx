@@ -406,7 +406,7 @@ export default async function ProjectDetailPage({ params }: PageProps) {
         dayNote: true,
         internalNote: true,
         externalNote: true,
-        changeOrder: { select: { title: true } },
+        changeOrder: { select: { id: true, title: true } },
       },
     }),
   ]);
@@ -1007,17 +1007,17 @@ export default async function ProjectDetailPage({ params }: PageProps) {
             currentUserId={currentErpUser?.id ?? null}
           />
           <ScheduleNotesSection
-            projectId={project.id}
             canEdit={!!auth && canEditScheduleNotes(auth.role)}
             canViewInternal={!!auth && canViewInternalScheduleNotes(auth.role)}
             rows={(() => {
-              const canEditNotes =
-                !!auth && canEditScheduleNotes(auth.role);
+              const canEditNotes = !!auth && canEditScheduleNotes(auth.role);
               const canViewInternal =
                 !!auth && canViewInternalScheduleNotes(auth.role);
               const projectRows: ScheduleNoteRow[] =
                 projectScheduleAssignments.map((row) => ({
                   id: row.id,
+                  ownerType: "project",
+                  ownerId: project.id,
                   dateKey: dayKey(row.date),
                   label: "Project schedule",
                   dayNote: row.dayNote,
@@ -1028,6 +1028,8 @@ export default async function ProjectDetailPage({ params }: PageProps) {
               const coRows: ScheduleNoteRow[] = coScheduleAssignments.map(
                 (row) => ({
                   id: row.id,
+                  ownerType: "changeOrder",
+                  ownerId: row.changeOrder.id,
                   dateKey: dayKey(row.date),
                   label: `Change Order · ${row.changeOrder.title}`,
                   dayNote: row.dayNote,

@@ -288,6 +288,7 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       select: {
         id: true,
         projectId: true,
+        dayAssignmentId: true,
         employeeId: true,
         contractorId: true,
         date: true,
@@ -452,6 +453,7 @@ export default async function SchedulePage({ searchParams }: PageProps) {
     workerAssignmentRows.map((a) => ({
       id: a.id,
       projectId: a.projectId,
+      dayAssignmentId: a.dayAssignmentId,
       employeeId: a.employeeId,
       contractorId: a.contractorId,
       dateKey: dayKey(a.date),

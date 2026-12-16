@@ -203,11 +203,20 @@ async function inviteNotes(uid: string, dateKey: string, lang: Lang = "en"): Pro
     projectId = a?.projectId ?? null;
     dayNote = a?.comment ?? null;
   } else if (parsed.kind === "worker") {
-    const w = await prisma.projectWorkerDayAssignment.findUnique({ where: { id: parsed.assignmentId }, select: { projectId: true } });
+    const w = await prisma.projectWorkerDayAssignment.findUnique({ where: { id: parsed.assignmentId }, select: { projectId: true, dayAssignmentId: true } });
     projectId = w?.projectId ?? null;
-    if (projectId) {
-      const a = await prisma.projectDayAssignment.findUnique({ where: { projectId_date: { projectId, date } }, select: { comment: true } });
-      dayNote = a?.comment ?? null;
+    if (w?.dayAssignmentId) {
+      const assignment = await prisma.projectDayAssignment.findUnique({
+        where: { id: w.dayAssignmentId },
+        select: { comment: true },
+      });
+      dayNote = assignment?.comment ?? null;
+    } else if (projectId) {
+      const assignments = await prisma.projectDayAssignment.findMany({
+        where: { projectId, date },
+        select: { comment: true },
+      });
+      dayNote = [...new Set(assignments.map((a) => a.comment?.trim()).filter(Boolean))].join("\n") || null;
     }
   } else if (parsed.kind === "co-day" || parsed.kind === "co-day-sub") {
     const a = await prisma.changeOrderDayAssignment.findUnique({ where: { id: parsed.assignmentId }, select: { comment: true } });
@@ -516,9 +525,20 @@ export async function notifyProjectCrew(params: {
   dayScopeLabels: string[];
   url?: string;
   cancelled?: boolean;
+  workerAssignmentIds?: string[];
+  dayAssignmentIds?: string[];
 }): Promise<void> {
   const rows = await prisma.projectWorkerDayAssignment.findMany({
-    where: { projectId: params.projectId, date: { in: params.dates } },
+    where: {
+      projectId: params.projectId,
+      date: { in: params.dates },
+      ...(params.dayAssignmentIds
+        ? { dayAssignmentId: { in: params.dayAssignmentIds } }
+        : {}),
+      ...(params.workerAssignmentIds
+        ? { id: { in: params.workerAssignmentIds } }
+        : {}),
+    },
     select: {
       id: true,
       date: true,

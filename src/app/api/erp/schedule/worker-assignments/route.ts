@@ -3,6 +3,7 @@ import { scheduleEditForbidden } from "@/lib/erp/scheduleAccess";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { dayKey } from "@/lib/erp/schedule";
+import { workerAssignmentConflicts } from "@/lib/erp/projectDayCrew";
 import { computeSeriesDates, parseDatesList, SeriesDateRangeError } from "@/lib/erp/scheduleSeries";
 import { getErpAuth, canOverridePto, canOverrideBackgroundCheck } from "@/lib/erpAuth";
 import { isTurnoverScopeValue, turnoverScopeDisplayLabel } from "@/lib/erp/turnoverScope";
@@ -21,6 +22,7 @@ function workerUpsertArgs(
   date: Date,
   employeeId: string | null,
   contractorId: string | null,
+  dayAssignmentId: string | null,
   seriesId: string | null,
   assignedSovItemId: string | null | undefined,
   assignedScopeItem: string | null | undefined
@@ -33,19 +35,19 @@ function workerUpsertArgs(
     return {
       where: { projectId_employeeId_date: { projectId, employeeId, date } },
       create: {
-        projectId, employeeId, date, seriesId,
+        projectId, employeeId, date, dayAssignmentId, seriesId,
         assignedSovItemId: assignedSovItemId ?? null, assignedScopeItem: assignedScopeItem ?? null,
       },
-      update: { seriesId, ...scopeUpdateFields },
+      update: { dayAssignmentId, seriesId, ...scopeUpdateFields },
     };
   }
   return {
     where: { projectId_contractorId_date: { projectId, contractorId: contractorId!, date } },
     create: {
-      projectId, contractorId, date, seriesId,
+      projectId, contractorId, date, dayAssignmentId, seriesId,
       assignedSovItemId: assignedSovItemId ?? null, assignedScopeItem: assignedScopeItem ?? null,
     },
-    update: { seriesId, ...scopeUpdateFields },
+    update: { dayAssignmentId, seriesId, ...scopeUpdateFields },
   };
 }
 
@@ -60,6 +62,7 @@ export async function POST(req: Request) {
   }
 
   const projectId = String(body.projectId || "").trim();
+  const requestedDayAssignmentId = String(body.dayAssignmentId || "").trim() || null;
   const employeeId = String(body.employeeId || "").trim() || null;
   const contractorId = String(body.contractorId || "").trim() || null;
   const dateRaw = String(body.date || "").trim();
@@ -172,6 +175,7 @@ export async function POST(req: Request) {
 
   let seriesId: string | null = null;
   let seriesDates: Date[] | null = null;
+  let pendingSeries: { startDate: Date; endDate: Date; repeatDays: number[] } | null = null;
   // Only ever non-null via the seriesIdRaw branch below — a fresh series
   // created straight from this route (the other two branches) never has a
   // time set, this endpoint doesn't accept one, so the crew invite is
@@ -203,15 +207,11 @@ export async function POST(req: Request) {
         : computeSeriesDates(series.startDate, series.endDate, series.repeatDays);
   } else if (explicitDatesList) {
     seriesDates = explicitDatesList;
-    const series = await prisma.projectScheduleSeries.create({
-      data: {
-        projectId,
-        startDate: explicitDatesList[0]!,
-        endDate: explicitDatesList[explicitDatesList.length - 1]!,
-        repeatDays: [...new Set(explicitDatesList.map((d) => d.getUTCDay()))].sort((a, b) => a - b),
-      },
-    });
-    seriesId = series.id;
+    pendingSeries = {
+      startDate: explicitDatesList[0]!,
+      endDate: explicitDatesList[explicitDatesList.length - 1]!,
+      repeatDays: [...new Set(explicitDatesList.map((d) => d.getUTCDay()))].sort((a, b) => a - b),
+    };
   } else if (repeatUntilRaw || repeatDaysRaw) {
     if (!repeatUntilRaw) return NextResponse.json({ error: "repeatUntil is required when repeatDays is set" }, { status: 400 });
     if (!repeatDaysRaw || repeatDaysRaw.length === 0) {
@@ -232,10 +232,7 @@ export async function POST(req: Request) {
     if (seriesDates.length === 0) {
       return NextResponse.json({ error: "No dates in range match the selected weekdays" }, { status: 400 });
     }
-    const series = await prisma.projectScheduleSeries.create({
-      data: { projectId, startDate: date, endDate: repeatUntil, repeatDays },
-    });
-    seriesId = series.id;
+    pendingSeries = { startDate: date, endDate: repeatUntil, repeatDays };
   }
 
   // A worker with time off logged over any of the day(s) being scheduled
@@ -261,6 +258,66 @@ export async function POST(req: Request) {
     }
   }
 
+  if (requestedDayAssignmentId && seriesDates) {
+    return NextResponse.json({ error: "A specific assignment cannot be combined with a date range" }, { status: 400 });
+  }
+
+  const assignmentByDate = new Map<string, string | null>();
+  if (seriesDates) {
+    const datedAssignments = seriesId
+      ? await prisma.projectDayAssignment.findMany({
+          where: { projectId, seriesId, date: { in: seriesDates } },
+          select: { id: true, date: true },
+        })
+      : [];
+    for (const assignment of datedAssignments) {
+      assignmentByDate.set(dayKey(assignment.date), assignment.id);
+    }
+    for (const seriesDate of seriesDates) {
+      assignmentByDate.set(dayKey(seriesDate), assignmentByDate.get(dayKey(seriesDate)) ?? null);
+    }
+  } else {
+    const datedAssignments = requestedDayAssignmentId
+      ? await prisma.projectDayAssignment.findMany({
+          where: { id: requestedDayAssignmentId, projectId, date },
+          select: { id: true, date: true },
+        })
+      : await prisma.projectDayAssignment.findMany({
+          where: { projectId, date },
+          select: { id: true, date: true },
+        });
+    if (requestedDayAssignmentId && datedAssignments.length !== 1) {
+      return NextResponse.json({ error: "Schedule assignment not found for this project and date" }, { status: 404 });
+    }
+    if (!requestedDayAssignmentId && datedAssignments.length > 1) {
+      return NextResponse.json({ error: "Choose a specific schedule assignment before adding crew" }, { status: 409 });
+    }
+    assignmentByDate.set(dayKey(date), datedAssignments[0]?.id ?? null);
+  }
+
+  for (const assignmentDate of seriesDates ?? [date]) {
+    const assignmentId = assignmentByDate.get(dayKey(assignmentDate)) ?? null;
+    const existingWorker = employeeId
+      ? await prisma.projectWorkerDayAssignment.findUnique({
+          where: { projectId_employeeId_date: { projectId, employeeId, date: assignmentDate } },
+          select: { dayAssignmentId: true },
+        })
+      : await prisma.projectWorkerDayAssignment.findUnique({
+          where: { projectId_contractorId_date: { projectId, contractorId: contractorId!, date: assignmentDate } },
+          select: { dayAssignmentId: true },
+        });
+    if (existingWorker && workerAssignmentConflicts(existingWorker.dayAssignmentId, assignmentId)) {
+      return NextResponse.json({ error: `${workerName} is already assigned to another job on this project that day` }, { status: 409 });
+    }
+  }
+
+  if (pendingSeries) {
+    const series = await prisma.projectScheduleSeries.create({
+      data: { projectId, ...pendingSeries },
+    });
+    seriesId = series.id;
+  }
+
   const location = project.building?.address || project.workOrderRecord?.siteAddress || undefined;
   const url = appUrl() ? `${appUrl()}/erp/projects/${projectId}` : undefined;
   // The worker's own split wins; a day-level fallback (looked up per date
@@ -272,7 +329,7 @@ export async function POST(req: Request) {
     const assignments = await prisma.$transaction(
       seriesDates.map((d) =>
         prisma.projectWorkerDayAssignment.upsert(
-          workerUpsertArgs(projectId, d, employeeId, contractorId, seriesId, assignedSovItemId, assignedScopeItem)
+          workerUpsertArgs(projectId, d, employeeId, contractorId, assignmentByDate.get(dayKey(d)) ?? null, seriesId, assignedSovItemId, assignedScopeItem)
         )
       )
     );
@@ -304,19 +361,25 @@ export async function POST(req: Request) {
   }
 
   const assignment = await prisma.projectWorkerDayAssignment.upsert(
-    workerUpsertArgs(projectId, date, employeeId, contractorId, null, assignedSovItemId, assignedScopeItem)
+    workerUpsertArgs(projectId, date, employeeId, contractorId, assignmentByDate.get(dayKey(date)) ?? null, null, assignedSovItemId, assignedScopeItem)
   );
 
   if (contact) {
     // Day-level scope/time, for when this worker isn't individually split
     // onto their own SOV item / turnover scope — same source the
     // day-assignment modal's "Task details" section reads from.
-    const dayAssignment = await prisma.projectDayAssignment.findUnique({
-      where: { projectId_date: { projectId, date } },
-      select: { startTime: true, endTime: true, scopeItems: true, sovItems: { select: { description: true } } },
-    });
+    const dayAssignmentId = assignmentByDate.get(dayKey(date)) ?? null;
+    const dayAssignment = dayAssignmentId
+      ? await prisma.projectDayAssignment.findUnique({
+          where: { id: dayAssignmentId },
+          select: { startTime: true, endTime: true, scopeItems: true, sovItems: { select: { description: true } } },
+        })
+      : null;
     const dayScope = dayAssignment
-      ? scopeText(dayAssignment.sovItems.map((s) => s.description), dayAssignment.scopeItems.map((v) => turnoverScopeDisplayLabel(v, project.turnoverRequest?.otherDescription)))
+      ? scopeText(
+          dayAssignment.sovItems.map((s) => s.description),
+          dayAssignment.scopeItems.map((v) => turnoverScopeDisplayLabel(v, project.turnoverRequest?.otherDescription)),
+        )
       : null;
     await sendDayInvite({
       uid: `worker-assignment-${assignment.id}@sueep.com`,

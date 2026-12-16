@@ -233,8 +233,10 @@ export async function notifyRequesterAfterConfirm(c: { kind: string; assignmentI
     if (c.kind === "day" || c.kind === "day-sub") {
       await notifyProjectDayRequester(c.assignmentId);
     } else if (c.kind === "worker") {
-      const w = await prisma.projectWorkerDayAssignment.findUnique({ where: { id: c.assignmentId }, select: { projectId: true, date: true } });
-      const day = w && (await prisma.projectDayAssignment.findUnique({ where: { projectId_date: { projectId: w.projectId, date: w.date } }, select: { id: true } }));
+      const w = await prisma.projectWorkerDayAssignment.findUnique({ where: { id: c.assignmentId }, select: { projectId: true, date: true, dayAssignmentId: true } });
+      const day = w?.dayAssignmentId
+        ? await prisma.projectDayAssignment.findFirst({ where: { id: w.dayAssignmentId, requesterEmail: { not: null } }, select: { id: true } })
+        : w && (await prisma.projectDayAssignment.findFirst({ where: { projectId: w.projectId, date: w.date, requesterEmail: { not: null } }, select: { id: true } }));
       if (day) await notifyProjectDayRequester(day.id);
     } else if (c.kind === "co-day" || c.kind === "co-day-sub") {
       await notifyCoDayRequester(c.assignmentId);

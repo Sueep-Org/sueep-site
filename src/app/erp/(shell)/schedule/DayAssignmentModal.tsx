@@ -1,5 +1,6 @@
 "use client";
 
+import { isSameScheduledWorker } from "@/lib/erp/projectDayCrew";
 import { useRef, useState } from "react";
 import {
   dayCellLabelWithYear,
@@ -203,6 +204,17 @@ export function DayAssignmentModal({
   );
 
   const [projectId, setProjectId] = useState(initialProjectId ?? "");
+  const [createdAssignment, setCreatedAssignment] = useState<{
+    id: string;
+    projectId: string;
+    dateKey: string;
+  } | null>(null);
+  const currentJobWorkers = existingWorkers.filter((worker) =>
+    createdAssignment?.projectId === projectId &&
+    createdAssignment.dateKey === dateKey
+      ? worker.dayAssignmentId === createdAssignment.id
+      : worker.dayAssignmentId == null,
+  );
   const [projectQuery, setProjectQuery] = useState(
     () => projects.find((p) => p.id === initialProjectId)?.jobTitle ?? "",
   );
@@ -430,7 +442,7 @@ export function DayAssignmentModal({
       })();
 
   const crewCount =
-    targetMode === "co" ? existingCoWorkers.length : existingWorkers.length;
+    targetMode === "co" ? existingCoWorkers.length : currentJobWorkers.length;
   const crewSummary =
     crewCount > 0
       ? `${crewCount} worker${crewCount === 1 ? "" : "s"} scheduled`
@@ -497,18 +509,57 @@ export function DayAssignmentModal({
         seriesId?: string;
         assignments?: {
           id: string;
+          projectId: string;
+          date: string;
           requesterName?: string | null;
           requesterEmail?: string | null;
           nextDayUpcharge?: boolean;
+          dayNote?: string | null;
+          internalNote?: string | null;
+          externalNote?: string | null;
         }[];
         requesterName?: string | null;
         requesterEmail?: string | null;
         nextDayUpcharge?: boolean;
+        projectId?: string;
+        date?: string;
+        dayNote?: string | null;
+        internalNote?: string | null;
+        externalNote?: string | null;
         error?: string;
       };
       if (!res.ok) throw new Error(data.error || "Failed to assign");
+      const expectedNotes = {
+        dayNote: dayNote.trim() || null,
+        internalNote: internalNote.trim() || null,
+        externalNote: externalNote.trim() || null,
+      };
+      const notesMatch = (saved: {
+        id?: string;
+        dayNote?: string | null;
+        internalNote?: string | null;
+        externalNote?: string | null;
+      }) =>
+        saved.dayNote === expectedNotes.dayNote &&
+        saved.internalNote === expectedNotes.internalNote &&
+        saved.externalNote === expectedNotes.externalNote;
       if (usingSeries && allDateKeys && data.seriesId && data.assignments) {
+        if (
+          data.assignments.length !== allDateKeys.length ||
+          data.assignments.some(
+            (a, index) =>
+              !a.id ||
+              a.projectId !== projectId ||
+              a.date.slice(0, 10) !== allDateKeys[index] ||
+              !notesMatch(a),
+          )
+        ) {
+          throw new Error(
+            "Schedule assignments could not be verified after saving",
+          );
+        }
         setActiveSeriesId(data.seriesId);
+        setCreatedAssignment(null);
         onSeriesCreated(
           data.assignments.map((a, i) => ({
             id: a.id,
@@ -532,7 +583,13 @@ export function DayAssignmentModal({
             nextDayUpcharge: a.nextDayUpcharge ?? false,
           })),
         );
-      } else if (data.id) {
+      } else if (
+        data.id &&
+        data.projectId === projectId &&
+        data.date?.slice(0, 10) === dateKey &&
+        notesMatch({ ...data, id: data.id })
+      ) {
+        setCreatedAssignment({ id: data.id, projectId, dateKey });
         onCreated({
           id: data.id,
           projectId,
@@ -554,6 +611,10 @@ export function DayAssignmentModal({
           requesterEmail: data.requesterEmail ?? null,
           nextDayUpcharge: data.nextDayUpcharge ?? false,
         });
+      } else {
+        throw new Error(
+          "Schedule assignment could not be verified after saving",
+        );
       }
       setProjectId("");
       setProjectQuery("");
@@ -617,9 +678,22 @@ export function DayAssignmentModal({
       });
       const data = (await res.json().catch(() => ({}))) as {
         id?: string;
+        changeOrderId?: string;
+        date?: string;
+        dayNote?: string | null;
+        internalNote?: string | null;
+        externalNote?: string | null;
         error?: string;
       };
-      if (!res.ok || !data.id)
+      if (
+        !res.ok ||
+        !data.id ||
+        data.changeOrderId !== coId ||
+        data.date?.slice(0, 10) !== dateKey ||
+        data.dayNote !== (dayNote.trim() || null) ||
+        data.internalNote !== (internalNote.trim() || null) ||
+        data.externalNote !== (externalNote.trim() || null)
+      )
         throw new Error(data.error || "Failed to assign");
       onCoCreated({
         id: data.id,
@@ -744,10 +818,19 @@ export function DayAssignmentModal({
       selectedGroup === "JANITORIAL_TURNOVER_REQUESTS" ? scopePick : null;
     if (!force) {
       const conflicts = existingWorkers.filter((w) => {
-        if (w.projectId === projectId) return false;
-        return workerType === "employee"
-          ? w.employeeId === workerId
-          : w.contractorId === workerId;
+        if (w.dateKey !== dateKey) return false;
+        if (
+          !isSameScheduledWorker(
+            w,
+            workerType === "employee" ? workerId : null,
+            workerType === "contractor" ? workerId : null,
+          )
+        )
+          return false;
+        if (w.projectId === projectId) {
+          return w.dayAssignmentId !== createdAssignment?.id;
+        }
+        return true;
       });
       if (conflicts.length > 0) {
         const names = conflicts
@@ -774,6 +857,10 @@ export function DayAssignmentModal({
           projectId,
           employeeId: workerType === "employee" ? workerId : undefined,
           contractorId: workerType === "contractor" ? workerId : undefined,
+          ...(createdAssignment?.projectId === projectId &&
+          createdAssignment.dateKey === dateKey
+            ? { dayAssignmentId: createdAssignment.id }
+            : {}),
           date: dateKey,
           assignedSovItemId,
           assignedScopeItem,
@@ -787,7 +874,8 @@ export function DayAssignmentModal({
       const data = (await res.json().catch(() => ({}))) as {
         id?: string;
         seriesId?: string;
-        assignments?: { id: string }[];
+        assignments?: { id: string; dayAssignmentId?: string | null }[];
+        dayAssignmentId?: string | null;
         error?: string;
       };
       if (!res.ok) throw new Error(data.error || "Failed to assign worker");
@@ -797,6 +885,7 @@ export function DayAssignmentModal({
           data.assignments.map((a, i) => ({
             id: a.id,
             projectId,
+            dayAssignmentId: a.dayAssignmentId ?? null,
             employeeId: workerType === "employee" ? workerId : null,
             contractorId: workerType === "contractor" ? workerId : null,
             dateKey: allDateKeys[i]!,
@@ -809,6 +898,8 @@ export function DayAssignmentModal({
         onWorkerCreated({
           id: data.id,
           projectId,
+          dayAssignmentId:
+            data.dayAssignmentId ?? createdAssignment?.id ?? null,
           employeeId: workerType === "employee" ? workerId : null,
           contractorId: workerType === "contractor" ? workerId : null,
           dateKey,
@@ -1425,9 +1516,9 @@ export function DayAssignmentModal({
                     No workers scheduled yet for this day.
                   </p>
                 )
-              ) : existingWorkers.length > 0 ? (
+              ) : currentJobWorkers.length > 0 ? (
                 <ul className="space-y-1.5">
-                  {existingWorkers.map((w) => {
+                  {currentJobWorkers.map((w) => {
                     const project = projects.find((p) => p.id === w.projectId);
                     const employee = w.employeeId
                       ? employees.find((e) => e.id === w.employeeId)

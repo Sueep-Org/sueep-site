@@ -266,37 +266,46 @@ export async function POST(req: Request) {
       body.comments?.trim() ? `: ${body.comments.trim()}` : ""
     }`;
     for (const date of sovDays) {
-      const existingAssignment = await prisma.projectDayAssignment.findUnique({
-        where: { projectId_date: { projectId, date } },
-        select: { comment: true, externalNote: true, requesterEmail: true },
-      });
+      // Repeated submissions update this requester's row only. A different
+      // job already scheduled for the project/date must remain untouched.
+      const requester = { requesterName: requesterName.trim(), requesterEmail: requesterEmail.trim() };
+      const existingAssignment = requester.requesterEmail
+        ? await prisma.projectDayAssignment.findFirst({
+        where: { projectId, date, requesterEmail: requester.requesterEmail },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, comment: true, externalNote: true, requesterEmail: true },
+      })
+        : null;
       const mergedComment = existingAssignment?.comment ? `${existingAssignment.comment}\n${requesterLine}` : requesterLine;
       const mergedExternalNote = existingAssignment?.externalNote
         ? `${existingAssignment.externalNote}\n${requesterLine}`
         : requesterLine;
       // Who to email once everyone on the day confirms (latest request wins)
-      const requester = { requesterName: requesterName.trim(), requesterEmail: requesterEmail.trim() };
       const nextDay = nextDayKeys.has(date.toISOString().slice(0, 10));
-      const saved = await prisma.projectDayAssignment.upsert({
-        where: { projectId_date: { projectId, date } },
-        create: {
-          projectId,
-          date,
-          comment: mergedComment,
-          externalNote: mergedExternalNote,
-          ...requester,
-          nextDayUpcharge: nextDay,
+      const saved = existingAssignment
+        ? await prisma.projectDayAssignment.update({
+            where: { id: existingAssignment.id },
+            data: {
+              comment: mergedComment,
+              externalNote: mergedExternalNote,
+              ...requester,
+              ...(existingAssignment.requesterEmail !== requester.requesterEmail ? { requesterNotifiedFor: null } : {}),
+              ...(nextDay ? { nextDayUpcharge: true } : {}),
+            },
+            select: { id: true },
+          })
+        : await prisma.projectDayAssignment.create({
+            data: {
+              projectId,
+              date,
+              comment: mergedComment,
+              externalNote: mergedExternalNote,
+              ...requester,
+              nextDayUpcharge: nextDay,
+            },
+            select: { id: true },
         },
-        update: {
-          comment: mergedComment,
-          externalNote: mergedExternalNote,
-          ...requester,
-          ...(existingAssignment?.requesterEmail !== requester.requesterEmail ? { requesterNotifiedFor: null } : {}),
-          // Never cleared here: an earlier next day ask still stands.
-          ...(nextDay ? { nextDayUpcharge: true } : {}),
-        },
-        select: { id: true },
-      });
+      );
       // A day that already had work assigned gets its surcharge right away.
       if (nextDay) await applyNextDaySurcharge(saved.id).catch((e) => console.error("Next day surcharge failed", { id: saved.id }, e));
     }

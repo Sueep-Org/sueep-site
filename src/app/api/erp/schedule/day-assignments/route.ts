@@ -26,6 +26,7 @@ export async function POST(req: Request) {
   }
 
   const projectId = String(body.projectId || "").trim();
+  const assignmentId = String(body.assignmentId || "").trim() || null;
   const supervisorUserId = String(body.supervisorUserId || "").trim() || null;
   // Rare case: only the PM covers a day, no supervisor. Not synced onto
   // Project (unlike supervisorUserId below) and no calendar-invite email
@@ -169,6 +170,30 @@ export async function POST(req: Request) {
     supervisorContractorId ? prisma.contractor.findUnique({ where: { id: supervisorContractorId }, select: { id: true } }) : null,
   ]);
   if (!project) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+  if (assignmentId && seriesDates) {
+    return NextResponse.json({ error: "A specific assignment cannot be combined with a date range" }, { status: 400 });
+  }
+  const existingAssignment = assignmentId
+    ? await prisma.projectDayAssignment.findFirst({
+        where: { id: assignmentId, projectId },
+        select: {
+          id: true,
+          date: true,
+          supervisorContractorId: true,
+          requesterEmail: true,
+          dayNote: true,
+          internalNote: true,
+          externalNote: true,
+        },
+      })
+    : null;
+  if (assignmentId && !existingAssignment) {
+    return NextResponse.json({ error: "Schedule assignment not found" }, { status: 404 });
+  }
+  const assignmentsOnTargetDate = await prisma.projectDayAssignment.findMany({
+    where: { projectId, date },
+    select: { id: true },
+  });
   if (supervisorUserId && !supervisor) return NextResponse.json({ error: "Supervisor not found" }, { status: 404 });
   if (projectManagerUserId && !projectManager) return NextResponse.json({ error: "PM not found" }, { status: 404 });
   if (supervisorContractorId && !supervisorContractor) return NextResponse.json({ error: "Contractor not found" }, { status: 404 });
@@ -232,26 +257,10 @@ export async function POST(req: Request) {
 
   // A sub running a day gets the same calendar invite as a supervisor. Who
   // ran each day before this save, so a sub who's replaced gets a cancellation.
-  const before = await prisma.projectDayAssignment.findMany({
-    where: { projectId, date: { in: seriesDates ?? [date] } },
-    select: {
-      date: true,
-      supervisorContractorId: true,
-      requesterEmail: true,
-      dayNote: true,
-      internalNote: true,
-      externalNote: true,
-    },
-  });
-  const beforeByDate = new Map(before.map((assignment) => [dayKey(assignment.date), assignment]));
-  const noteChangesByDate = new Map<string, ScheduleNoteValues>();
-  for (const targetDate of seriesDates ?? [date]) {
-    const key = dayKey(targetDate);
-    const existing = beforeByDate.get(key);
-    const changes = changedScheduleNoteValues(requestedNotes, existing);
-    if (Object.keys(changes).length > 0) noteChangesByDate.set(key, changes);
-  }
-  if (noteChangesByDate.size > 0) {
+  const noteChanges = existingAssignment
+    ? changedScheduleNoteValues(requestedNotes, existingAssignment)
+    : requestedNotes;
+  if (Object.keys(noteChanges).length > 0) {
     const auth = await getErpAuth();
     if (!auth || !canEditScheduleNotes(auth.role)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
@@ -266,19 +275,18 @@ export async function POST(req: Request) {
       noteUpdatedByName: employee ? `${employee.firstName} ${employee.lastName}`.trim() : auth.email,
     };
   }
-  const prevSub = new Map(before.map((b) => [dayKey(b.date), b.supervisorContractorId]));
-  const prevRequester = new Map(before.map((b) => [dayKey(b.date), b.requesterEmail]));
-  const notesForDate = (d: Date): ScheduleNoteValues => noteChangesByDate.get(dayKey(d)) ?? {};
+  const notesForDate = (_d: Date): ScheduleNoteValues => noteChanges;
   const attributionForDate = (d: Date) => Object.keys(notesForDate(d)).length > 0 ? noteAttribution ?? {} : {};
-  // A different requester hasn't been told yet
-  const requesterUpdate = (d: Date) =>
-    !requester ? {} : { ...requester, ...(prevRequester.get(dayKey(d)) !== requester.requesterEmail ? { requesterNotifiedFor: null } : {}) };
+  const prevSub = existingAssignment?.supervisorContractorId ?? null;
+  const requesterUpdate = !requester
+    ? {}
+    : { ...requester, ...(existingAssignment?.requesterEmail !== requester.requesterEmail ? { requesterNotifiedFor: null } : {}) };
   async function notifyRequester(a: { id: string }) {
     await notifyProjectDayRequester(a.id).catch((e) => console.error("Requester confirmed email failed", { dayId: a.id }, e));
   }
   async function notifySubLead(a: { id: string; date: Date; startTime: string | null; endTime: string | null }) {
     const invite = { kind: "day" as const, assignmentId: a.id, title: project!.jobTitle, dateKey: dayKey(a.date), startTime: a.startTime, endTime: a.endTime, location, scopeText: dayScopeText, url };
-    const prev = prevSub.get(dayKey(a.date)) ?? null;
+    const prev = prevSub;
     if (prev && prev !== supervisorContractorId) await sendSubLeadInvite({ ...invite, contractorId: prev, cancelled: true });
     if (supervisorContractorId) await sendSubLeadInvite({ ...invite, contractorId: supervisorContractorId });
   }
@@ -304,6 +312,11 @@ export async function POST(req: Request) {
   }
 
   if (seriesDates && repeatUntil) {
+    const existingDays = await prisma.projectDayAssignment.findMany({
+      where: { projectId, date: { in: seriesDates } },
+      select: { date: true },
+    });
+    const existingDayKeys = new Set(existingDays.map((row) => dayKey(row.date)));
     const series = await prisma.projectScheduleSeries.create({
       data: { projectId, supervisorUserId, projectManagerUserId, supervisorContractorId, startDate: date, endDate: repeatUntil, repeatDays, startTime, endTime },
     });
@@ -314,19 +327,12 @@ export async function POST(req: Request) {
     // consistent with that dropdown's behavior. Skipped for a PM-only or
     // contractor-only series, there's no project-level field to sync to.
     const writes = seriesDates.map((d) =>
-      prisma.projectDayAssignment.upsert({
-        where: { projectId_date: { projectId, date: d } },
-        create: {
+      prisma.projectDayAssignment.create({
+        data: {
           projectId, date: d, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, seriesId: series.id,
           scopeItems, comment, ...notesForDate(d), ...attributionForDate(d), ...requester,
           sovItems: sovItemIds.length > 0 ? { connect: sovItemIds.map((id) => ({ id })) } : undefined,
           changeOrders: changeOrderIds.length > 0 ? { connect: changeOrderIds.map((id) => ({ id })) } : undefined,
-        },
-        update: {
-          supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime, seriesId: series.id,
-          scopeItems, comment, ...notesForDate(d), ...attributionForDate(d), ...requesterUpdate(d),
-          sovItems: { set: sovItemIds.map((id) => ({ id })) },
-          changeOrders: { set: changeOrderIds.map((id) => ({ id })) },
         },
         include: { sovItems: { select: { id: true } }, changeOrders: { select: { id: true } } },
       })
@@ -338,6 +344,16 @@ export async function POST(req: Request) {
     const assignments = (supervisorUserId
       ? (await prisma.$transaction([prisma.project.update({ where: { id: projectId }, data: { supervisorUserId } }), ...writes])).slice(1)
       : await prisma.$transaction(writes)) as Awaited<(typeof writes)[number]>[];
+    await Promise.all(
+      assignments
+        .filter((assignment) => !existingDayKeys.has(dayKey(assignment.date)))
+        .map((assignment) =>
+          prisma.projectWorkerDayAssignment.updateMany({
+            where: { projectId, date: assignment.date, dayAssignmentId: null },
+            data: { dayAssignmentId: assignment.id },
+          }),
+        ),
+    );
     const subPay = await placeSubPay(seriesDates);
 
     // No calendar invite for a PM-only series, see the field comment above.
@@ -374,6 +390,7 @@ export async function POST(req: Request) {
       await notifyProjectCrew({
         projectId,
         dates: seriesDates,
+        dayAssignmentIds: assignments.map((a) => a.id),
         projectTitle: project.jobTitle,
         location,
         startTime,
@@ -392,25 +409,74 @@ export async function POST(req: Request) {
     return NextResponse.json({ seriesId: series.id, assignments, subPay }, { status: 201 });
   }
 
-  const writeAssignment = prisma.projectDayAssignment.upsert({
-    where: { projectId_date: { projectId, date } },
-    create: {
-      projectId, date, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
-      scopeItems, comment, ...notesForDate(date), ...attributionForDate(date), ...requester, ...keepNextDay,
-      sovItems: sovItemIds.length > 0 ? { connect: sovItemIds.map((id) => ({ id })) } : undefined,
-      changeOrders: changeOrderIds.length > 0 ? { connect: changeOrderIds.map((id) => ({ id })) } : undefined,
-    },
-    update: {
-      supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
-      scopeItems, comment, ...notesForDate(date), ...attributionForDate(date), ...requesterUpdate(date), ...keepNextDay,
-      sovItems: { set: sovItemIds.map((id) => ({ id })) },
-      changeOrders: { set: changeOrderIds.map((id) => ({ id })) },
-    },
-    include: { sovItems: { select: { id: true } }, changeOrders: { select: { id: true } } },
+  const assignmentData = {
+    supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
+    scopeItems, comment, ...notesForDate(date), ...attributionForDate(date), ...requesterUpdate, ...keepNextDay,
+    ...(existingAssignment && existingAssignment.date.getTime() !== date.getTime()
+      ? { seriesId: null }
+      : {}),
+  };
+  const dateChanged = !!existingAssignment && existingAssignment.date.getTime() !== date.getTime();
+  if (dateChanged) {
+    const movingCrew = await prisma.projectWorkerDayAssignment.findMany({
+      where: { dayAssignmentId: existingAssignment!.id },
+      select: { employeeId: true, contractorId: true },
+    });
+    if (movingCrew.length > 0) {
+      const crewConflict = await prisma.projectWorkerDayAssignment.findFirst({
+        where: {
+          projectId,
+          date,
+          OR: movingCrew.map((worker) =>
+            worker.employeeId
+              ? { employeeId: worker.employeeId }
+              : { contractorId: worker.contractorId },
+          ),
+        },
+        select: { id: true },
+      });
+      if (crewConflict) {
+        return NextResponse.json({ error: "A crew member is already assigned to another job on the target date" }, { status: 409 });
+      }
+    }
+  }
+  const assignment = await prisma.$transaction(async (tx) => {
+    const saved = existingAssignment
+      ? await tx.projectDayAssignment.update({
+          where: { id: existingAssignment.id },
+          data: {
+            date,
+            ...assignmentData,
+            sovItems: { set: sovItemIds.map((id) => ({ id })) },
+            changeOrders: { set: changeOrderIds.map((id) => ({ id })) },
+          },
+          include: { sovItems: { select: { id: true } }, changeOrders: { select: { id: true } } },
+        })
+      : await tx.projectDayAssignment.create({
+          data: {
+            projectId, date, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
+            scopeItems, comment, ...notesForDate(date), ...attributionForDate(date), ...requester, ...keepNextDay,
+            sovItems: sovItemIds.length > 0 ? { connect: sovItemIds.map((id) => ({ id })) } : undefined,
+            changeOrders: changeOrderIds.length > 0 ? { connect: changeOrderIds.map((id) => ({ id })) } : undefined,
+          },
+          include: { sovItems: { select: { id: true } }, changeOrders: { select: { id: true } } },
+        });
+    if (dateChanged) {
+      await tx.projectWorkerDayAssignment.updateMany({
+        where: { dayAssignmentId: existingAssignment!.id },
+        data: { date, seriesId: null },
+      });
+    } else if (!existingAssignment && assignmentsOnTargetDate.length === 0) {
+      await tx.projectWorkerDayAssignment.updateMany({
+        where: { projectId, date, dayAssignmentId: null },
+        data: { dayAssignmentId: saved.id },
+      });
+    }
+    if (supervisorUserId) {
+      await tx.project.update({ where: { id: projectId }, data: { supervisorUserId } });
+    }
+    return saved;
   });
-  const assignment = supervisorUserId
-    ? (await prisma.$transaction([writeAssignment, prisma.project.update({ where: { id: projectId }, data: { supervisorUserId } })]))[0]
-    : await writeAssignment;
   const subPay = await placeSubPay([date]);
 
   // Send a calendar invite (.ics) for the assignment. Reuses the same UID on
@@ -441,6 +507,7 @@ export async function POST(req: Request) {
   await notifyProjectCrew({
     projectId,
     dates: [date],
+    dayAssignmentIds: [assignment.id],
     projectTitle: project.jobTitle,
     location,
     startTime: assignment.startTime,

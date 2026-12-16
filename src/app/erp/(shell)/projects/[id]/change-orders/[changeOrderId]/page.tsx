@@ -39,6 +39,7 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
     safetyChecks,
     contractors,
     scheduleAssignments,
+    projectScheduleAssignments,
   ] = await Promise.all([
     prisma.projectChangeOrder.findFirst({
       where: { id: changeOrderId, projectId: id },
@@ -124,6 +125,18 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
     }),
     prisma.changeOrderDayAssignment.findMany({
       where: { changeOrderId },
+      orderBy: { date: "desc" },
+      select: {
+        id: true,
+        date: true,
+        comment: true,
+        dayNote: true,
+        internalNote: true,
+        externalNote: true,
+      },
+    }),
+    prisma.projectDayAssignment.findMany({
+      where: { projectId: id, changeOrders: { some: { id: changeOrderId } } },
       orderBy: { date: "desc" },
       select: {
         id: true,
@@ -363,19 +376,18 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
         }
       />
       <ScheduleNotesSection
-        projectId={id}
-        changeOrderId={changeOrderId}
         canEdit={!!auth && canEditScheduleNotes(auth.role)}
         canViewInternal={!!auth && canViewInternalScheduleNotes(auth.role)}
         rows={(() => {
-          const canEditNotes =
-            !!auth && canEditScheduleNotes(auth.role);
+          const canEditNotes = !!auth && canEditScheduleNotes(auth.role);
           const canViewInternal =
             !!auth && canViewInternalScheduleNotes(auth.role);
-          return scheduleAssignments
-            .map(
+          return [
+            ...scheduleAssignments.map(
               (row): ScheduleNoteRow => ({
                 id: row.id,
+                ownerType: "changeOrder",
+                ownerId: changeOrderId,
                 dateKey: dayKey(row.date),
                 label: "Change Order schedule",
                 dayNote: row.dayNote,
@@ -383,7 +395,21 @@ export default async function ChangeOrderDetailPage({ params }: PageProps) {
                 internalNote: canViewInternal ? row.internalNote : null,
                 externalNote: row.externalNote,
               }),
-            )
+            ),
+            ...projectScheduleAssignments.map(
+              (row): ScheduleNoteRow => ({
+                id: row.id,
+                ownerType: "project",
+                ownerId: id,
+                dateKey: dayKey(row.date),
+                label: "Project schedule · Change Order",
+                dayNote: row.dayNote,
+                legacyComment: row.comment,
+                internalNote: canViewInternal ? row.internalNote : null,
+                externalNote: row.externalNote,
+              }),
+            ),
+          ]
             .filter(
               (row) =>
                 canEditNotes ||

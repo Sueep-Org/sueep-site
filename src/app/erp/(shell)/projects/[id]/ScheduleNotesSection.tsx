@@ -4,6 +4,8 @@ import { useState } from "react";
 
 export type ScheduleNoteRow = {
   id: string;
+  ownerType: "project" | "changeOrder";
+  ownerId: string;
   dateKey: string;
   label: string;
   dayNote: string | null;
@@ -13,53 +15,80 @@ export type ScheduleNoteRow = {
 };
 
 export function ScheduleNotesSection({
-  projectId,
-  changeOrderId,
   rows,
   canEdit,
   canViewInternal,
 }: {
-  projectId: string;
-  changeOrderId?: string;
   rows: ScheduleNoteRow[];
   canEdit: boolean;
   canViewInternal: boolean;
 }) {
   const [drafts, setDrafts] = useState(rows);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [savedId, setSavedId] = useState<string | null>(null);
   const [error, setError] = useState("");
 
   async function save(row: ScheduleNoteRow) {
     setSavingId(row.id);
     setError("");
+    setSavedId(null);
     try {
-      const endpoint = changeOrderId
+      const isChangeOrder = row.ownerType === "changeOrder";
+      const endpoint = isChangeOrder
         ? "/api/erp/schedule/co-day-notes"
         : "/api/erp/schedule/day-notes";
       const res = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(
-          changeOrderId
+          isChangeOrder
             ? {
-                changeOrderId,
+                changeOrderId: row.ownerId,
+                assignmentId: row.id,
                 date: row.dateKey,
                 dayNote: row.dayNote,
-                internalNote: row.internalNote,
+                ...(canViewInternal ? { internalNote: row.internalNote } : {}),
                 externalNote: row.externalNote,
               }
             : {
-                projectId,
+                projectId: row.ownerId,
+                assignmentId: row.id,
                 date: row.dateKey,
                 dayNote: row.dayNote,
-                internalNote: row.internalNote,
+                ...(canViewInternal ? { internalNote: row.internalNote } : {}),
                 externalNote: row.externalNote,
               },
         ),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        assignment?: {
+          id?: string;
+          projectId?: string;
+          changeOrderId?: string;
+          date?: string;
+          dayNote?: string | null;
+          internalNote?: string | null;
+          externalNote?: string | null;
+        };
+      };
       if (!res.ok)
         throw new Error(data.error || "Failed to save schedule notes");
+      const persisted = data.assignment;
+      const ownerMatches = isChangeOrder
+        ? persisted?.changeOrderId === row.ownerId
+        : persisted?.projectId === row.ownerId;
+      if (
+        persisted?.id !== row.id ||
+        !ownerMatches ||
+        persisted.date?.slice(0, 10) !== row.dateKey ||
+        persisted.dayNote !== row.dayNote ||
+        persisted.externalNote !== row.externalNote ||
+        (canViewInternal && persisted.internalNote !== row.internalNote)
+      ) {
+        throw new Error("Saved notes could not be verified. Please try again.");
+      }
+      setSavedId(row.id);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to save schedule notes",
@@ -79,6 +108,7 @@ export function ScheduleNotesSection({
         row.id === id ? { ...row, [field]: value || null } : row,
       ),
     );
+    setSavedId(null);
   }
 
   return (
@@ -146,6 +176,9 @@ export function ScheduleNotesSection({
                   >
                     {savingId === row.id ? "Saving…" : "Save notes"}
                   </button>
+                  {savedId === row.id ? (
+                    <span className="ml-2 text-xs text-green-700">Saved</span>
+                  ) : null}
                 </div>
               ) : (
                 <div className="mt-1 space-y-1 text-xs text-gray-600">

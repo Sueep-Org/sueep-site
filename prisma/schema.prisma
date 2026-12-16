@@ -1603,11 +1603,10 @@ model ProjectDayAssignment {
   scopeItems String[] @default([])
 
   /// Change order(s) this scheduled day's work is for, if any — leaves it
-  /// untagged (empty) for plain project-scope work. A day already has at
-  /// most one ProjectDayAssignment (see @@unique below), so this tags which
-  /// CO(s) that single day's coverage applies to rather than creating a
-  /// separate assignment row per CO.
+  /// untagged (empty) for plain project-scope work. Multiple assignments may
+  /// share a project/date; this tags the specific assignment's work.
   changeOrders ProjectChangeOrder[] @relation("DayAssignmentChangeOrders")
+  workerAssignments ProjectWorkerDayAssignment[]
 
   /// Free-text note about what's happening this day — mainly used when
   /// there are no SOV items yet to pick from, so coverage can still be
@@ -1658,7 +1657,7 @@ model ProjectDayAssignment {
   /// they hear once per date (a move to a new date tells them again)
   requesterNotifiedFor String?
 
-  @@unique([projectId, date])
+  @@index([projectId, date])
   @@index([date])
   @@index([supervisorUserId])
   @@index([projectManagerUserId])
@@ -1751,6 +1750,11 @@ model ProjectWorkerDayAssignment {
   /// The calendar date this assignment is for (stored as midnight UTC)
   date DateTime
 
+  /// The planned job/day this worker is assigned to. Nullable for legacy
+  /// rows that predate assignment-level crews or have no matching day row.
+  dayAssignmentId String?
+  dayAssignment   ProjectDayAssignment? @relation(fields: [dayAssignmentId], references: [id], onDelete: Cascade)
+
   /// Which SOV line item this specific worker covers this day, when the
   /// project's day (see ProjectDayAssignment.sovItems) has more than one
   /// item picked — e.g. one crew member on patching, another on trim.
@@ -1780,6 +1784,7 @@ model ProjectWorkerDayAssignment {
 
   @@unique([projectId, employeeId, date])
   @@unique([projectId, contractorId, date])
+  @@index([dayAssignmentId])
   @@index([date])
   @@index([employeeId])
   @@index([contractorId])

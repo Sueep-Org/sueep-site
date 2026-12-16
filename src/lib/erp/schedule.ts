@@ -364,6 +364,7 @@ export type ScheduleDayAssignment = {
 export type ScheduleWorkerAssignment = {
   id: string;
   projectId: string;
+  dayAssignmentId: string | null;
   employeeId: string | null;
   contractorId: string | null;
   /** Day key (YYYY-MM-DD) this assignment is for. */

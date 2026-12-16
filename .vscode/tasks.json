@@ -1,0 +1,31 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Audit: direct Next build",
+			"type": "shell",
+			"command": "npm.cmd",
+			"args": [
+				"exec",
+				"--",
+				"next",
+				"build"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
+			"label": "Audit: direct Next build retry",
+			"type": "shell",
+			"command": "npm.cmd",
+			"args": [
+				"exec",
+				"--",
+				"next",
+				"build"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		}
+	]
+}

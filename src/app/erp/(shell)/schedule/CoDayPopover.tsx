@@ -435,10 +435,29 @@ export function CoDayPopover({
       });
       const data = (await res.json().catch(() => ({}))) as {
         id?: string;
+        changeOrderId?: string;
+        date?: string;
+        dayNote?: string | null;
+        internalNote?: string | null;
+        externalNote?: string | null;
         error?: string;
         subPay?: string | null;
       };
-      if (!res.ok || !data.id) throw new Error(data.error || "Failed to save");
+      if (
+        !res.ok ||
+        !data.id ||
+        data.changeOrderId !== co.id ||
+        data.date?.slice(0, 10) !== dateKey ||
+        data.dayNote !== (dayNote.trim() || null) ||
+        data.externalNote !== (externalNote.trim() || null) ||
+        (canViewInternalNotes &&
+          data.internalNote !== (internalNote.trim() || null))
+      ) {
+        throw new Error(
+          data.error ||
+            "Schedule assignment could not be verified after saving",
+        );
+      }
       // The visit's other days, and pay entered in the Contractors tab meanwhile, come from the server.
       if (payChanged || data.subPay === "set-elsewhere") router.refresh();
       onAssignmentSaved({

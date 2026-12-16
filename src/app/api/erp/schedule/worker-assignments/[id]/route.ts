@@ -127,12 +127,17 @@ export async function PATCH(req: Request, ctx: Ctx) {
     // change cleared the worker's own split back to "unassigned" — same
     // rule the initial invite (worker-assignments POST) and
     // notifyProjectCrew both use.
-    const dayAssignment = await prisma.projectDayAssignment.findUnique({
-      where: { projectId_date: { projectId: existing.projectId, date: existing.date } },
+    const dayAssignments = await prisma.projectDayAssignment.findMany({
+      where: { projectId: existing.projectId, date: existing.date },
+      orderBy: { createdAt: "asc" },
       select: { startTime: true, endTime: true, scopeItems: true, sovItems: { select: { description: true } } },
     });
+    const dayAssignment = dayAssignments[0];
     const fallbackScope = dayAssignment
-      ? scopeText(dayAssignment.sovItems.map((s) => s.description), dayAssignment.scopeItems.map((v) => turnoverScopeDisplayLabel(v, existing.project.turnoverRequest?.otherDescription)))
+      ? scopeText(
+          [...new Set(dayAssignments.flatMap((a) => a.sovItems.map((s) => s.description)))],
+          [...new Set(dayAssignments.flatMap((a) => a.scopeItems.map((v) => turnoverScopeDisplayLabel(v, existing.project.turnoverRequest?.otherDescription))))],
+        )
       : null;
     await sendDayInvite({
       uid: `worker-assignment-${id}@sueep.com`,

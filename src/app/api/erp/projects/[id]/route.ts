@@ -366,8 +366,19 @@ export async function PATCH(req: Request, ctx: Ctx) {
           await prisma.$transaction([
             prisma.projectDayAssignment.update({ where: { id: soleAssignment.id }, data: { date: newProjectDate! } }),
             prisma.projectWorkerDayAssignment.updateMany({
-              where: { projectId: id, date: soleAssignment.date },
-              data: { date: newProjectDate! },
+              where: {
+                projectId: id,
+                date: soleAssignment.date,
+                OR: [
+                  { dayAssignmentId: soleAssignment.id },
+                  { dayAssignmentId: null },
+                ],
+              },
+              data: {
+                date: newProjectDate!,
+                dayAssignmentId: soleAssignment.id,
+                seriesId: null,
+              },
             }),
           ]);
           // Calendar pay is booked on the sub's last day, which just moved.
