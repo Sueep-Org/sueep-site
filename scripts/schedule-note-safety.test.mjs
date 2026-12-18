@@ -179,8 +179,13 @@ test("project assignments allow multiple jobs per date without changing stored r
   const migration = read(
     "prisma/migrations/20261216150000_allow_project_day_assignments_same_date/migration.sql",
   );
+  const forwardMigration = read(
+    "prisma/migrations/20261218130500_reassert_project_day_assignment_index/migration.sql",
+  );
   const route = read("src/app/api/erp/schedule/day-assignments/route.ts");
   const planner = read("src/app/erp/(shell)/schedule/SchedulePlanner.tsx");
+  const modal = read("src/app/erp/(shell)/schedule/DayAssignmentModal.tsx");
+  const schedulePage = read("src/app/erp/(shell)/schedule/page.tsx");
 
   assert.match(schema, /model ProjectDayAssignment[\s\S]*?@@index\(\[projectId, date\]\)/);
   assert.doesNotMatch(schema, /@@unique\(\[projectId, date\]\)/);
@@ -189,6 +194,9 @@ test("project assignments allow multiple jobs per date without changing stored r
   assert.match(schema, /@@unique\(\[projectId, contractorId, date\]\)/);
   assert.match(migration, /DROP INDEX IF EXISTS "ProjectDayAssignment_projectId_date_key"/);
   assert.match(migration, /CREATE INDEX IF NOT EXISTS "ProjectDayAssignment_projectId_date_idx"/);
+  assert.match(forwardMigration, /DROP CONSTRAINT IF EXISTS "ProjectDayAssignment_projectId_date_key"/);
+  assert.match(forwardMigration, /DROP INDEX IF EXISTS "ProjectDayAssignment_projectId_date_key"/);
+  assert.match(forwardMigration, /CREATE INDEX IF NOT EXISTS "ProjectDayAssignment_projectId_date_idx"/);
   assert.match(migration, /ADD COLUMN "dayAssignmentId" TEXT/);
   assert.match(migration, /SET "dayAssignmentId" = assignment\.id/);
   assert.match(migration, /HAVING COUNT\(\*\) = 1/);
@@ -202,6 +210,13 @@ test("project assignments allow multiple jobs per date without changing stored r
   assert.match(planner, /setDayAssignments\(\(prev\) => \[\.\.\.prev, \.\.\.createdDays\]\)/);
   assert.match(planner, /assignmentId: existing\.id/);
   assert.match(planner, /renderEventPopover\(k, project, assignment\)/);
+  assert.match(planner, /const dayPlanned = dayPlannedRaw\s*\.map\(/);
+  assert.doesNotMatch(planner, /dayPlannedRaw\s*\.filter\(\(a\) => !confirmedProjectIds\.has\(a\.projectId\)\)/);
+  assert.match(planner, /dayPlannedUngrouped\.map\(\(\{ assignment, project \}\) =>[\s\S]{0,100}renderPlannedChip\(assignment, project\)/);
+  assert.match(route, /status: 503/);
+  assert.match(route, /The database still enforces one scheduled assignment per project and date/);
+  assert.match(modal, /if \(!res\.ok\) throw new Error\(data\.error \|\| "Failed to assign"\)/);
+  assert.match(schedulePage, /dayAssignmentRows\.map\([\s\S]*?id: a\.id/);
 });
 
 test("same-day jobs keep separate crews through edit, move, delete, and conflict checks", () => {
@@ -217,32 +232,47 @@ test("same-day jobs keep separate crews through edit, move, delete, and conflict
   const workers = [
     { id: "wa", projectId: "p1", dayAssignmentId: "job-a", dateKey: day, seriesId: null, employeeId: "e1" },
     { id: "wb", projectId: "p1", dayAssignmentId: "job-b", dateKey: day, seriesId: null, employeeId: "e2" },
+    { id: "wc", projectId: "p2", dayAssignmentId: "job-c", dateKey: day, seriesId: null, employeeId: "e3" },
   ];
 
   assert.deepEqual(workersForDayAssignment(workers, "p1", day, "job-a").map((w) => w.id), ["wa"]);
   assert.deepEqual(workersForDayAssignment(workers, "p1", day, "job-b").map((w) => w.id), ["wb"]);
+  assert.deepEqual(workersForDayAssignment(workers, "p2", day, "job-c").map((w) => w.id), ["wc"]);
 
   const editedJobA = workers.map((worker) =>
     worker.dayAssignmentId === "job-a" ? { ...worker, employeeId: "e3" } : worker,
   );
   assert.equal(editedJobA.find((w) => w.id === "wb").employeeId, "e2");
+  assert.equal(editedJobA.find((w) => w.id === "wc").employeeId, "e3");
   const assignmentRows = [
-    { id: "job-a", internalNote: "keep A" },
-    { id: "job-b", internalNote: "keep B" },
+    { id: "job-a", projectId: "p1", dateKey: day, internalNote: "keep A" },
+    { id: "job-b", projectId: "p1", dateKey: day, internalNote: "keep B" },
+    { id: "job-c", projectId: "p2", dateKey: day, internalNote: "keep C" },
   ];
   const editedAssignments = replaceDayAssignmentById(assignmentRows, {
     id: "job-a",
+    projectId: "p1",
+    dateKey: day,
     internalNote: "updated A",
   });
   assert.equal(editedAssignments.find((row) => row.id === "job-a").internalNote, "updated A");
   assert.equal(editedAssignments.find((row) => row.id === "job-b").internalNote, "keep B");
+  assert.equal(editedAssignments.find((row) => row.id === "job-c").internalNote, "keep C");
 
   const movedJobA = moveDayAssignmentWorkers(workers, "job-a", "2026-12-19");
   assert.equal(movedJobA.find((w) => w.id === "wa").dateKey, "2026-12-19");
   assert.equal(movedJobA.find((w) => w.id === "wb").dateKey, day);
+  assert.equal(movedJobA.find((w) => w.id === "wc").dateKey, day);
 
   const afterDeleteJobA = removeDayAssignmentWorkers(movedJobA, "p1", "2026-12-19", "job-a", true);
-  assert.deepEqual(afterDeleteJobA.map((w) => w.id), ["wb"]);
+  assert.deepEqual(afterDeleteJobA.map((w) => w.id), ["wb", "wc"]);
+  const afterDeleteAssignment = editedAssignments.filter((row) => row.id !== "job-a");
+  assert.deepEqual(afterDeleteAssignment.map((row) => row.id), ["job-b", "job-c"]);
+  assert.equal(afterDeleteAssignment.find((row) => row.id === "job-b").internalNote, "keep B");
+  assert.equal(afterDeleteAssignment.find((row) => row.id === "job-c").internalNote, "keep C");
+  assert.equal(new Set(assignmentRows.map((row) => row.id)).size, 3);
+  assert.equal(assignmentRows.filter((row) => row.projectId === "p1" && row.dateKey === day).length, 2);
+  assert.equal(assignmentRows.filter((row) => row.projectId === "p2" && row.dateKey === day).length, 1);
 
   assert.equal(workerAssignmentConflicts("job-a", "job-a"), false);
   assert.equal(workerAssignmentConflicts("job-a", "job-b"), true);

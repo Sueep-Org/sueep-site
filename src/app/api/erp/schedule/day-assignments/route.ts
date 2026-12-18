@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { scheduleEditForbidden } from "@/lib/erp/scheduleAccess";
 import { applyNextDaySurcharge } from "@/lib/erp/nextDaySurcharge";
 import { prisma } from "@/lib/prisma";
@@ -440,43 +441,63 @@ export async function POST(req: Request) {
       }
     }
   }
-  const assignment = await prisma.$transaction(async (tx) => {
-    const saved = existingAssignment
-      ? await tx.projectDayAssignment.update({
-          where: { id: existingAssignment.id },
-          data: {
-            date,
-            ...assignmentData,
-            sovItems: { set: sovItemIds.map((id) => ({ id })) },
-            changeOrders: { set: changeOrderIds.map((id) => ({ id })) },
-          },
-          include: { sovItems: { select: { id: true } }, changeOrders: { select: { id: true } } },
-        })
-      : await tx.projectDayAssignment.create({
-          data: {
-            projectId, date, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
-            scopeItems, comment, ...notesForDate(date), ...attributionForDate(date), ...requester, ...keepNextDay,
-            sovItems: sovItemIds.length > 0 ? { connect: sovItemIds.map((id) => ({ id })) } : undefined,
-            changeOrders: changeOrderIds.length > 0 ? { connect: changeOrderIds.map((id) => ({ id })) } : undefined,
-          },
-          include: { sovItems: { select: { id: true } }, changeOrders: { select: { id: true } } },
+  let assignment;
+  try {
+    assignment = await prisma.$transaction(async (tx) => {
+      const saved = existingAssignment
+        ? await tx.projectDayAssignment.update({
+            where: { id: existingAssignment.id },
+            data: {
+              date,
+              ...assignmentData,
+              sovItems: { set: sovItemIds.map((id) => ({ id })) },
+              changeOrders: { set: changeOrderIds.map((id) => ({ id })) },
+            },
+            include: { sovItems: { select: { id: true } }, changeOrders: { select: { id: true } } },
+          })
+        : await tx.projectDayAssignment.create({
+            data: {
+              projectId, date, supervisorUserId, projectManagerUserId, supervisorContractorId, startTime, endTime,
+              scopeItems, comment, ...notesForDate(date), ...attributionForDate(date), ...requester, ...keepNextDay,
+              sovItems: sovItemIds.length > 0 ? { connect: sovItemIds.map((id) => ({ id })) } : undefined,
+              changeOrders: changeOrderIds.length > 0 ? { connect: changeOrderIds.map((id) => ({ id })) } : undefined,
+            },
+            include: { sovItems: { select: { id: true } }, changeOrders: { select: { id: true } } },
+          });
+      if (dateChanged) {
+        await tx.projectWorkerDayAssignment.updateMany({
+          where: { dayAssignmentId: existingAssignment!.id },
+          data: { date, seriesId: null },
         });
-    if (dateChanged) {
-      await tx.projectWorkerDayAssignment.updateMany({
-        where: { dayAssignmentId: existingAssignment!.id },
-        data: { date, seriesId: null },
-      });
-    } else if (!existingAssignment && assignmentsOnTargetDate.length === 0) {
-      await tx.projectWorkerDayAssignment.updateMany({
-        where: { projectId, date, dayAssignmentId: null },
-        data: { dayAssignmentId: saved.id },
-      });
+      } else if (!existingAssignment && assignmentsOnTargetDate.length === 0) {
+        await tx.projectWorkerDayAssignment.updateMany({
+          where: { projectId, date, dayAssignmentId: null },
+          data: { dayAssignmentId: saved.id },
+        });
+      }
+      if (supervisorUserId) {
+        await tx.project.update({ where: { id: projectId }, data: { supervisorUserId } });
+      }
+      return saved;
+    });
+  } catch (error) {
+    if (
+      !existingAssignment &&
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002" &&
+      (Array.isArray(error.meta?.target)
+        ? error.meta.target.length === 2 &&
+          error.meta.target.includes("projectId") &&
+          error.meta.target.includes("date")
+        : error.meta?.target === "ProjectDayAssignment_projectId_date_key")
+    ) {
+      return NextResponse.json(
+        { error: "The database still enforces one scheduled assignment per project and date. Reconcile the scheduling migration and index state before retrying." },
+        { status: 503 },
+      );
     }
-    if (supervisorUserId) {
-      await tx.project.update({ where: { id: projectId }, data: { supervisorUserId } });
-    }
-    return saved;
-  });
+    throw error;
+  }
   const subPay = await placeSubPay([date]);
 
   // Send a calendar invite (.ics) for the assignment. Reuses the same UID on

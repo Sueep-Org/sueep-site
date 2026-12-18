@@ -4815,12 +4815,10 @@ export function SchedulePlanner({
       selectedTypes.has(calendarSegmentGroup(x.project.segment)),
     );
 
-    const confirmedProjectIds = new Set(dayProjects.map((p) => p.id));
-    // Planned assignments are only shown when there's no confirmed
-    // labor log yet for that project/day — once real work is
-    // logged, the confirmed chip takes over.
+    // Keep every planned assignment visible even when the project also has
+    // logged work that day. A project-level confirmed chip cannot represent
+    // multiple separately scheduled jobs or their assignment IDs.
     const dayPlanned = dayPlannedRaw
-      .filter((a) => !confirmedProjectIds.has(a.projectId))
       .map((a) => ({ assignment: a, project: projectById.get(a.projectId) }))
       .filter(
         (
