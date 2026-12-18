@@ -2,3 +2,7 @@
 export function changeOrderStatusLabel(status: string): string {
   return status ? status.charAt(0) + status.slice(1).toLowerCase().replace(/_/g, " ") : status;
 }
+
+export function canCompleteChangeOrder(status: string): boolean {
+  return status === "APPROVED" || status === "BILLING" || status === "COMPLETED";
+}

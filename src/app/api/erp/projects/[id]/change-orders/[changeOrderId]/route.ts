@@ -8,6 +8,7 @@ import { notifyProjectRescheduled } from "@/lib/erp/notifyReschedule";
 import { notifyReadyToBill } from "@/lib/erp/notifyReadyToBill";
 import { paidDayToTimestamp } from "@/lib/erp/payPeriods";
 import { getErpAuth, canEditLabor } from "@/lib/erpAuth";
+import { canCompleteChangeOrder } from "@/lib/erp/changeOrderStatus";
 
 type Ctx = { params: Promise<{ id: string; changeOrderId: string }> };
 
@@ -45,6 +46,9 @@ export async function PATCH(req: Request, ctx: Ctx) {
     const statusRaw = String(body.status || "").toUpperCase();
     if (!STATUSES.includes(statusRaw as (typeof STATUSES)[number])) {
       return NextResponse.json({ error: "Invalid status" }, { status: 400 });
+    }
+    if ((statusRaw === "BILLING" || statusRaw === "COMPLETED") && !canCompleteChangeOrder(existing.status)) {
+      return NextResponse.json({ error: "Approve this change order before marking it complete or ready to bill." }, { status: 400 });
     }
     data.status = statusRaw;
     // Rejecting or voiding needs a reason, so the team knows why later.

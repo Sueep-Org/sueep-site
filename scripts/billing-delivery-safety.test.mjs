@@ -67,6 +67,79 @@ test("invoice sender and reply-to are restricted to Sueep accounting", () => {
   assert.match(invoiceSenderConfig("accounting@sueep.com", "other@example.test").error, /replies must be directed/);
 });
 
+test("JAG billing recipient follows configured company settings unless a narrower override is set", () => {
+  const destination = loadTypeScript("src/lib/erp/invoiceDestination.ts", (id) => {
+    if (id === "@/lib/prisma") return { prisma: {} };
+    if (id === "./clientCompanies") {
+      return {
+        isBillingFrequency: (value) => ["MONTHLY", "PER_JOB"].includes(value),
+        isBillingMethod: (value) => ["EMAIL", "REALPAGE_EMAIL", "PROCORE", "COUPA", "VENDOR_PORTAL", "OTHER"].includes(value),
+        overrideFromColumns: (row) => ({
+          method: row.billingOverrideMethod,
+          portalUrl: row.billingOverridePortalUrl,
+          sendTo: row.billingOverrideSendTo,
+          cc: row.billingOverrideCc,
+          note: row.billingOverrideNote,
+        }),
+      };
+    }
+    throw new Error(`Unexpected destination test import: ${id}`);
+  });
+  const company = {
+    id: "jag",
+    name: "JAG Management",
+    billingMethod: "EMAIL",
+    billingPortalUrl: null,
+    billingSendTo: ["jcentrainvoices@jagmgt.com"],
+    billingCc: ["accounting@example.test"],
+    billingInstructions: null,
+    billingCutoffDay: null,
+    billingCutoffNote: null,
+    billingFrequency: "MONTHLY",
+    paymentTermsDays: null,
+  };
+  const noOverride = {
+    method: null,
+    portalUrl: null,
+    sendTo: [],
+    cc: [],
+    note: null,
+  };
+  const companyDestination = destination.resolveInvoiceDestination({
+    project: { name: "JAG project", override: noOverride },
+    building: { name: "JAG building", override: noOverride },
+    company,
+    companyVia: "building",
+  });
+  assert.deepEqual(companyDestination.sendTo, {
+    value: ["jcentrainvoices@jagmgt.com"],
+    source: "company",
+    sourceName: "JAG Management",
+  });
+  assert.equal(companyDestination.frequency, "MONTHLY");
+
+  const overridden = destination.resolveInvoiceDestination({
+    project: {
+      name: "JAG project",
+      override: { ...noOverride, sendTo: ["project-ap@example.test"] },
+    },
+    building: {
+      name: "JAG building",
+      override: { ...noOverride, sendTo: ["building-ap@example.test"] },
+    },
+    company,
+    companyVia: "building",
+  });
+  assert.equal(overridden.sendTo.source, "project");
+  assert.deepEqual(overridden.sendTo.value, ["project-ap@example.test"]);
+  const draft = destination.withDraftRecipients(overridden, {
+    to: ["invoice-specific@example.test"],
+    cc: [],
+  });
+  assert.equal(draft.sendTo.source, "draft");
+  assert.deepEqual(draft.sendTo.value, ["invoice-specific@example.test"]);
+});
+
 test("provider reconciliation requires exact sender, recipients, reply-to, and invoice subject", () => {
   const { invoiceEmailSubject, invoiceNumbersMatch, matchesInvoiceProviderMessage } = loadTypeScript("src/lib/erp/invoiceDeliveryChecks.ts");
   const expected = {

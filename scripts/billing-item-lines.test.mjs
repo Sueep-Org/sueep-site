@@ -6,11 +6,21 @@ import ts from "typescript";
 const root = new URL("../", import.meta.url);
 const read = (path) => fs.readFileSync(new URL(path, root), "utf8");
 
-function loadItemInvoiceDrafts() {
+function loadChangeOrderStatus() {
+  const js = ts.transpileModule(read("src/lib/erp/changeOrderStatus.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const loaded = { exports: {} };
+  new Function("module", "exports", js)(loaded, loaded.exports);
+  return loaded.exports;
+}
+
+function loadItemInvoiceDrafts({ quickBooks = false } = {}) {
   const projectQueries = [];
   const sovQueries = [];
   const changeOrderQueries = [];
   const excludedQboKeys = new Set();
+  const qboDrafts = [];
   const project = (id, unitNumber, approvedPriceCents, services) => ({
     id: `project-${id}`,
     jobTitle: `Project ${id}`,
@@ -116,16 +126,20 @@ function loadItemInvoiceDrafts() {
     "./billingStatus": { normalizeBillingStatus: (value) => value ?? "NOT_BILLED" },
     "./dashboardMoney": { BILLING_DATA_START: "2020-01-01" },
     "./dates": {
-      todayEasternKey: (value) => value.toISOString().slice(0, 10),
+      todayEasternKey: (value = new Date()) => value.toISOString().slice(0, 10),
       utcDateKey: (value) => value.toISOString().slice(0, 10),
     },
     "./manualHoursRepeat": { addDaysKey: (value) => value },
-    "./invoiceDestination": { draftRecipients: () => ({}), loadBuildingInvoiceDestination: async () => null, loadProjectInvoiceDestination: async () => null },
+    "./invoiceDestination": {
+      draftRecipients: () => ({}),
+      loadBuildingInvoiceDestination: async () => quickBooks ? { company: { id: "company-1" } } : null,
+      loadProjectInvoiceDestination: async () => quickBooks ? { company: { id: "company-1" } } : null,
+    },
     "./invoiceDelivery": { deliverApprovedInvoice: async () => "", invoiceLinesFor: async () => ({ lines: [], dueDate: null }) },
     "@/lib/sovSync": { syncProjectBillingFromRequest: async () => {}, syncProjectBillingFromSOV: async () => {}, syncSovPercentDone: async () => {} },
     "./qboInvoiceDrafts": {
-      createItemsDraft: async () => {},
-      draftsGoToQuickBooks: async () => false,
+      createItemsDraft: async (group, lines, email) => qboDrafts.push({ group, lines, email }),
+      draftsGoToQuickBooks: async () => quickBooks,
       itemKeysOnQboDrafts: async () => excludedQboKeys,
     },
     "@/lib/hubspot/invoiceDrafts": {
@@ -152,7 +166,7 @@ function loadItemInvoiceDrafts() {
     loaded,
     loaded.exports,
   );
-  return { ...loaded.exports, projectQueries, sovQueries, changeOrderQueries, excludedQboKeys };
+  return { ...loaded.exports, projectQueries, sovQueries, changeOrderQueries, excludedQboKeys, qboDrafts };
 }
 
 test("Ready-to-bill keeps separate service, SOV, Change Order, unit, date, and duplicate protections", async () => {
@@ -190,4 +204,48 @@ test("an item already in a QuickBooks draft is not exposed as ready to bill", as
   const groups = await billing.loadBillableGroups();
   assert.equal(groups.flatMap((group) => group.items).some((item) => item.key === "TURN:turn-a"), false);
   assert.equal(groups.flatMap((group) => group.items).some((item) => item.key === "TURN:turn-b"), true);
+});
+
+test("QuickBooks drafts retain separate service lines, unit descriptions, and service dates", async () => {
+  const billing = loadItemInvoiceDrafts({ quickBooks: true });
+  const groups = await billing.loadBillableGroups();
+  const picks = groups.flatMap((group) => group.items.map((item) => ({ key: item.key, amountCents: item.cents })));
+
+  const results = await billing.draftItems(picks, "accounting@example.test");
+
+  assert.equal(results.length, 2);
+  assert.ok(results.every((result) => result.ok));
+  assert.equal(billing.qboDrafts.length, 2);
+  const building = billing.qboDrafts.find((draft) => draft.group.type === "BUILDING");
+  assert.deepEqual(building.lines.map(({ name, description, amountCents, serviceDateKey }) => ({
+    name,
+    description,
+    amountCents,
+    serviceDateKey,
+  })), [
+    { name: "Paint", description: "J Centra - Unit 101 · Work date 2026-05-04", amountCents: 6_000, serviceDateKey: "2026-05-04" },
+    { name: "Clean", description: "J Centra - Unit 101 · Work date 2026-05-04", amountCents: 5_000, serviceDateKey: "2026-05-04" },
+    { name: "Carpet Clean", description: "J Centra - Unit 101 · Work date 2026-05-04", amountCents: 3_500, serviceDateKey: "2026-05-04" },
+    { name: "Extra work", description: "J Centra - Unit 101 · Work date 2026-05-04", amountCents: 2_000, serviceDateKey: "2026-05-04" },
+    { name: "Clean", description: "J Centra - Unit 202 · Work date 2026-05-04", amountCents: 5_000, serviceDateKey: "2026-05-04" },
+  ]);
+  const project = billing.qboDrafts.find((draft) => draft.group.type === "PROJECT");
+  assert.deepEqual(project.lines.map(({ name, amountCents }) => ({ name, amountCents })), [
+    { name: "SOV demolition", amountCents: 42_500 },
+    { name: "Approved additional work", amountCents: 12_300 },
+  ]);
+});
+
+test("change orders cannot be completed or billed before approval", () => {
+  const { canCompleteChangeOrder } = loadChangeOrderStatus();
+  const route = read("src/app/api/erp/projects/[id]/change-orders/[changeOrderId]/route.ts");
+  assert.equal(canCompleteChangeOrder("DRAFT"), false);
+  assert.equal(canCompleteChangeOrder("SUBMITTED"), false);
+  assert.equal(canCompleteChangeOrder("REJECTED"), false);
+  assert.equal(canCompleteChangeOrder("VOID"), false);
+  assert.equal(canCompleteChangeOrder("APPROVED"), true);
+  assert.equal(canCompleteChangeOrder("BILLING"), true);
+  assert.equal(canCompleteChangeOrder("COMPLETED"), true);
+  assert.match(route, /canCompleteChangeOrder\(existing\.status\)/);
+  assert.match(route, /Approve this change order before marking it complete or ready to bill/);
 });

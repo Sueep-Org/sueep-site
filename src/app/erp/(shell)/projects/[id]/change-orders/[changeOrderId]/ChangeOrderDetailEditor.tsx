@@ -1,6 +1,6 @@
 "use client";
 
-import { changeOrderStatusLabel } from "@/lib/erp/changeOrderStatus";
+import { canCompleteChangeOrder, changeOrderStatusLabel } from "@/lib/erp/changeOrderStatus";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -508,7 +508,11 @@ export function ChangeOrderDetailEditor({
                 <div>
                   <label className={label} htmlFor="co-status">Status</label>
                   <select id="co-status" className={input} value={status} onChange={(e) => setStatus(e.target.value as Status)}>
-                    {STATUSES.map((s) => <option key={s} value={s}>{changeOrderStatusLabel(s)}</option>)}
+                    {STATUSES.map((s) => (
+                      <option key={s} value={s} disabled={(s === "BILLING" || s === "COMPLETED") && !canCompleteChangeOrder(data.status)}>
+                        {changeOrderStatusLabel(s)}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 {needsNote ? (
@@ -565,7 +569,7 @@ export function ChangeOrderDetailEditor({
                       value={endDate}
                       onChange={(e) => setEndDate(e.target.value)}
                     />
-                    {status !== "COMPLETED" && status !== "BILLING" && (
+                    {status === "APPROVED" && canCompleteChangeOrder(data.status) && (
                       <button
                         type="button"
                         disabled={saving}
