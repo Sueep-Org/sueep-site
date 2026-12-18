@@ -188,6 +188,7 @@ export async function loadInvoiceList(): Promise<InvoiceListRow[]> {
         qboInvoiceId: true,
         status: true,
         method: true,
+        providerMessageId: true,
         sentTo: true,
         emailedAt: true,
         doneAt: true,
@@ -336,7 +337,14 @@ export async function loadInvoiceList(): Promise<InvoiceListRow[]> {
     });
     const portal = method ?? "the portal";
     const out: InvoiceEvent[] = [ev(d.createdAt, { what: "Approved on Ready to Send", by: nameOf(d.approvedByEmail), detail: null, tone: null }, false)];
-    if (d.emailedAt) out.push(ev(d.emailedAt, { what: `Emailed to ${d.sentTo.join(", ")}`, by: null, detail: null, tone: null }, false));
+    if (d.emailedAt) {
+      out.push(ev(d.emailedAt, {
+        what: `Emailed to ${d.sentTo.join(", ")}`,
+        by: null,
+        detail: d.providerMessageId ? `Resend message ID: ${d.providerMessageId}` : null,
+        tone: null,
+      }, false));
+    }
     if (d.doneAt) {
       const what = d.doneAs === "UPLOADED" ? `Uploaded to ${portal}` : d.doneAs === "SENT" ? "Sent by hand" : "Uploaded or sent by hand";
       // Rows marked done before doneAs existed don't say which.
@@ -346,6 +354,14 @@ export async function loadInvoiceList(): Promise<InvoiceListRow[]> {
       out.push(ev(d.doneAt, { what, by: nameOf(d.doneByEmail), detail: [ref, d.doneNote].filter(Boolean).join(" · ") || null, tone: null }));
     }
     for (const c of d.statusChanges) {
+      if (c.fromStatus === "SENDING" && c.toStatus === "EMAILED") {
+        out.push(ev(c.createdAt, { what: "Email delivery reconciled", by: nameOf(c.byEmail), detail: c.note, tone: "good" }));
+        continue;
+      }
+      if (c.fromStatus === "SENDING" && c.toStatus === "NEEDS_SENDING") {
+        out.push(ev(c.createdAt, { what: "Provider absence confirmed; retry unlocked", by: nameOf(c.byEmail), detail: c.note, tone: null }));
+        continue;
+      }
       // Submitted is the upload itself, already listed.
       if (c.toStatus === "SUBMITTED" || !isPortalStatus(c.toStatus)) continue;
       out.push(

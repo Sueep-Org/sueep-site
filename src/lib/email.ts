@@ -37,8 +37,17 @@ export type SendEmailOptions = {
 };
 
 export type SendEmailResult =
-  | { status: "SENT"; providerId: string | null; to: string[]; cc: string[] }
+  | { status: "SENT"; providerId: string; to: string[]; cc: string[] }
   | { status: "OFF" | "SKIPPED" | "NO_RECIPIENTS"; providerId: null };
+
+export type ResendEmailRecord = {
+  id: string;
+  from: string;
+  to: string[];
+  cc: string[] | null;
+  replyTo: string[] | null;
+  subject: string;
+};
 
 export class EmailSendError extends Error {
   constructor(message: string, readonly outcomeUncertain: boolean) {
@@ -63,7 +72,9 @@ export async function sendEmailWithResult(options: SendEmailOptions): Promise<Se
   const setting = await getNotificationSetting(options.type);
   const given = options.to == null ? [] : Array.isArray(options.to) ? options.to : [options.to];
   const to = uniqueAddresses(given.length || def.toMode !== "recipients" ? given : setting.to);
-  const cc = uniqueAddresses([...(options.cc ?? []), ...setting.cc]).filter((e) => !to.includes(e));
+  const invoiceEmail = options.type === "INVOICE_TO_CLIENT" || options.type === "INVOICE_PREVIEW";
+  const toAddresses = new Set(to.map(lower));
+  const cc = uniqueAddresses([...(options.cc ?? []), ...(invoiceEmail ? [] : setting.cc)]).filter((e) => !toAddresses.has(lower(e)));
   const html = def.layout ? wrapEmailLayout(options.html, options.type, options.lang) : options.html;
   // Worker and client emails come from a noreply address, so a reply would
   // be lost. When someone in the ERP sent it, replies go to them instead.
@@ -94,7 +105,26 @@ export async function sendEmailWithResult(options: SendEmailOptions): Promise<Se
   const { id } = await deliverEmail(base);
   return id === null && !process.env.RESEND_API_KEY
     ? { status: "SKIPPED", providerId: null }
-    : { status: "SENT", providerId: id, to, cc };
+    : id
+      ? { status: "SENT", providerId: id, to, cc }
+      : { status: "SKIPPED", providerId: null };
+}
+
+/** Fetches a message from Resend so an ambiguous invoice send can be reconciled without resending. */
+export async function getResendEmail(id: string): Promise<ResendEmailRecord> {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) throw new Error("Resend is not configured on this server.");
+  const { data, error } = await new Resend(apiKey).emails.get(id);
+  if (error) throw new Error(`Could not verify the Resend message: ${error.message}`);
+  if (!data) throw new Error("Resend did not return a message for that ID.");
+  return {
+    id: data.id,
+    from: data.from,
+    to: data.to,
+    cc: data.cc,
+    replyTo: data.reply_to,
+    subject: data.subject,
+  };
 }
 
 /** Sends already-final HTML and logs the result. Used by sendEmail and the log's Resend button. */
@@ -134,8 +164,11 @@ export async function deliverEmail(e: {
       attachments: e.attachments?.map((a) => ({ filename: a.filename, content: a.content })),
     });
     if (error) throw new EmailSendError(`Resend error: ${error.message}`, false);
-    await logEmail({ ...e, status: "SENT", providerId: data?.id ?? null });
-    return { id: data?.id ?? null };
+    if (!data?.id) {
+      throw new EmailSendError("Resend returned no message ID; provider acceptance could not be confirmed.", true);
+    }
+    await logEmail({ ...e, status: "SENT", providerId: data.id });
+    return { id: data.id };
   } catch (err) {
     await logEmail({ ...e, status: "FAILED", error: err instanceof Error ? err.message : String(err) });
     if (err instanceof EmailSendError) throw err;

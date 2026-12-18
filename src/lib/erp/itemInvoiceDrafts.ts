@@ -127,7 +127,7 @@ function turnParts(settings: Pick<PricingSettings, "nextDayPct" | "turnoverPacka
  * A turn gets one line per service only when those saved service prices match
  * the approved total; never allocate a unit total across services.
  */
-function itemLines(item: BillableItem, amountCents: number): { name: string; amountCents: number }[] {
+export function itemLines(item: BillableItem, amountCents: number): { name: string; amountCents: number }[] {
   if (item.kind === "TURN") {
     if (item.billingIssue) throw new Error(item.billingIssue);
     if (amountCents !== item.cents) throw new Error("Turnover service amounts must match the saved approved total.");
@@ -136,7 +136,7 @@ function itemLines(item: BillableItem, amountCents: number): { name: string; amo
   return [{ name: item.lineName, amountCents }];
 }
 
-function itemLineDescription(item: BillableItem): string {
+export function itemLineDescription(item: BillableItem): string {
   return `${item.lineDescription} · Work date ${item.doneKey}`;
 }
 

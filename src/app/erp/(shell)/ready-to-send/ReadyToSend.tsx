@@ -1041,6 +1041,7 @@ function NeedsSending({ rows }: { rows: DeliveryRow[] }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [marking, setMarking] = useState<DeliveryRow | null>(null);
+  const [reconciling, setReconciling] = useState<DeliveryRow | null>(null);
 
   async function emailAgain(r: DeliveryRow) {
     setBusy(r.id);
@@ -1093,7 +1094,9 @@ function NeedsSending({ rows }: { rows: DeliveryRow[] }) {
                 )}
                 <span className="font-semibold tabular-nums text-gray-900">{centsToDollars(r.totalCents)}</span>
                 {r.status === "SENDING" ? (
-                  <span className="text-xs text-amber-800">Sending / reconcile status</span>
+                  <Button size="xs" variant="secondary" disabled={busy !== null} onClick={() => setReconciling(r)}>
+                    Reconcile
+                  </Button>
                 ) : (
                   <Button size="xs" disabled={busy !== null} onClick={() => setMarking(r)}>
                     {r.status === "SENT_BACK" ? "Resubmit" : r.status === "NEEDS_UPLOAD" ? "Mark uploaded" : "Mark sent"}
@@ -1150,7 +1153,75 @@ function NeedsSending({ rows }: { rows: DeliveryRow[] }) {
         })}
       </ul>
       {marking && <MarkDeliveryDone row={marking} onClose={() => setMarking(null)} />}
+      {reconciling && <ReconcileInvoiceEmail row={reconciling} onClose={() => setReconciling(null)} />}
     </section>
+  );
+}
+
+function ReconcileInvoiceEmail({ row, onClose }: { row: DeliveryRow; onClose: () => void }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [providerMessageId, setProviderMessageId] = useState("");
+  const [confirmedNotAccepted, setConfirmedNotAccepted] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  async function submit(action: "verify" | "confirm_not_accepted") {
+    setSaving(true);
+    const body = action === "verify" ? { providerMessageId } : { action, confirmedNotAccepted: true };
+    const { ok, data } = await call(`/api/erp/invoice-deliveries/${row.id}/reconcile`, "POST", body);
+    setSaving(false);
+    if (!ok) {
+      toast(String(data.error ?? "Could not verify the Resend message."));
+      return;
+    }
+    toast(
+      action === "verify"
+        ? "Resend confirmed this invoice email. Delivery history is updated; no email was sent."
+        : "Delivery is back in Needs sending. No email was sent; use Email again only after confirming Resend did not accept it.",
+    );
+    onClose();
+    router.refresh();
+  }
+
+  return (
+    <Modal open onClose={onClose} dismissible={!saving} size="md">
+      <h3 className="text-base font-semibold text-gray-900">Reconcile invoice email</h3>
+      <p className="mt-1 text-sm text-gray-600">
+        {row.invoiceNumber ? `${row.invoiceNumber} · ` : ""}
+        {row.title}
+      </p>
+      <p className="mt-3 text-sm text-gray-700">
+        Find the message ID in Resend or the ERP Email Log. The ERP verifies the provider record against this invoice’s sender, recipient, reply-to, and subject. Verification never sends or retries the invoice.
+      </p>
+      <label className={`${labelClass.default} mt-4 block`}>
+        Resend message ID
+        <input
+          value={providerMessageId}
+          onChange={(event) => setProviderMessageId(event.target.value)}
+          maxLength={255}
+          autoComplete="off"
+          className={`${inputClass.md} mt-1 w-full`}
+        />
+      </label>
+      <label className="mt-4 flex items-start gap-2 text-sm text-gray-700">
+        <input
+          type="checkbox"
+          checked={confirmedNotAccepted}
+          onChange={(event) => setConfirmedNotAccepted(event.target.checked)}
+          className="mt-0.5"
+        />
+        <span>I checked the correct Resend account and confirmed it did not accept this invoice. I understand this only unlocks the existing retry; it will not send automatically.</span>
+      </label>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button variant="secondary" disabled={saving} onClick={onClose}>Cancel</Button>
+        <Button variant="secondary" disabled={saving || !confirmedNotAccepted} onClick={() => void submit("confirm_not_accepted")}>
+          Confirm not accepted
+        </Button>
+        <Button disabled={saving || !providerMessageId.trim()} onClick={() => void submit("verify")}>
+          {saving ? "Verifying..." : "Verify message"}
+        </Button>
+      </div>
+    </Modal>
   );
 }
 
