@@ -135,9 +135,16 @@ export async function GET(req: Request) {
         amountCents: r.amountCents,
         viewUrl: r.viewUrl,
       }));
+  const billedDateFor = (key: "sovItemId" | "changeOrderId", id: string): string | null => {
+    const invoiceDate = linkedInvoices.reduce<Date | null>((earliest, invoice) => {
+      if (invoice[key] !== id || !invoice.invoiceDate || !["open", "paid"].includes((invoice.status ?? "").toLowerCase())) return earliest;
+      return !earliest || invoice.invoiceDate < earliest ? invoice.invoiceDate : earliest;
+    }, null);
+    return invoiceDate?.toISOString() ?? null;
+  };
 
-  type SOVItemRow = { id: string; description: string; scheduledValueCents: number; billingStatus: string; voidReason: string | null; completedAt: string; invoices: InvoiceChip[] };
-  type CORow = { id: string; projectId: string; title: string; contractValueCents: number; upchargeCents: number; upchargePct: number; billingStatus: string; voidReason: string | null; completedAt: string; invoices: InvoiceChip[] };
+  type SOVItemRow = { id: string; description: string; scheduledValueCents: number; billingStatus: string; voidReason: string | null; completedAt: string; billedDate: string | null; invoices: InvoiceChip[] };
+  type CORow = { id: string; projectId: string; title: string; contractValueCents: number; upchargeCents: number; upchargePct: number; billingStatus: string; voidReason: string | null; completedAt: string; billedDate: string | null; invoices: InvoiceChip[] };
 
   type ProjectRow = {
     projectId: string;
@@ -176,6 +183,7 @@ export async function GET(req: Request) {
       billingStatus: item.billingStatus,
       voidReason: item.voidReason,
       completedAt: (item.completedAt ?? item.updatedAt).toISOString(),
+      billedDate: billedDateFor("sovItemId", item.id),
       invoices: invoicesFor("sovItemId", item.id),
     });
   }
@@ -204,6 +212,7 @@ export async function GET(req: Request) {
       billingStatus: normalizeBillingStatus(co.billingStatus),
       voidReason: co.voidReason,
       completedAt: (co.completedAt ?? co.updatedAt).toISOString(),
+      billedDate: billedDateFor("changeOrderId", co.id),
       invoices: invoicesFor("changeOrderId", co.id),
     });
   }

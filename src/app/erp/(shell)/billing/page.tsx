@@ -339,6 +339,7 @@ type SOVItemRow = {
   billingStatus: string;
   voidReason: string | null;
   completedAt: string;
+  billedDate: string | null;
   /** HubSpot invoices linked to this SOV item */
   invoices: UnitInvoiceChip[];
 };
@@ -371,6 +372,7 @@ type CORow = {
   billingStatus: string;
   voidReason: string | null;
   completedAt: string;
+  billedDate: string | null;
   /** HubSpot invoices linked to this change order (post-construction only) */
   invoices?: UnitInvoiceChip[];
 };
@@ -442,6 +444,10 @@ function completedLabel(iso: string | null | undefined): string {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 }
 
+function billedDateLabel(iso: string | null | undefined): string {
+  return iso ? completedLabel(iso) : "—";
+}
+
 function PostConInvoiceCell({ hs }: { hs: PostConHubSpot | undefined | "loading" }) {
   if (hs === "loading") return <span className="text-xs text-gray-400">Loading...</span>;
   if (!hs) return <span className="text-xs text-gray-400">No deal</span>;
@@ -452,7 +458,7 @@ function PostConInvoiceCell({ hs }: { hs: PostConHubSpot | undefined | "loading"
 
 function buildPostConCsv(rows: PostConProjectRow[], start: string, end: string, hsByProject: Record<string, PostConHubSpot> = {}): string {
   const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
-  const headers = ["Project", "Item", "Type", "Completed", "Value", "Billing Status", "Invoices"].map(escape).join(",");
+  const headers = ["Project", "Item", "Type", "Completed", "Value", "Billing Status", "Billed Date", "Invoices"].map(escape).join(",");
   const dataRows: string[] = [];
   for (const project of rows) {
     const hs = hsByProject[project.projectId];
@@ -465,6 +471,7 @@ function buildPostConCsv(rows: PostConProjectRow[], start: string, end: string, 
         escape(item.completedAt.slice(0, 10)),
         escape((item.scheduledValueCents / 100).toFixed(2)),
         escape(BILLING_OPTIONS.find((o) => o.value === item.billingStatus)?.label ?? item.billingStatus),
+        escape(item.billedDate?.slice(0, 10) ?? ""),
         escape((item.invoices ?? []).map((i) => i.invoiceNumber).filter(Boolean).join(" ")),
       ].join(","));
     }
@@ -476,6 +483,7 @@ function buildPostConCsv(rows: PostConProjectRow[], start: string, end: string, 
         escape(co.completedAt.slice(0, 10)),
         escape((co.contractValueCents / 100).toFixed(2)),
         escape(BILLING_OPTIONS.find((o) => o.value === co.billingStatus)?.label ?? co.billingStatus),
+        escape(co.billedDate?.slice(0, 10) ?? ""),
         escape((co.invoices ?? []).map((i) => i.invoiceNumber).filter(Boolean).join(" ")),
       ].join(","));
     }
@@ -487,6 +495,7 @@ function buildPostConCsv(rows: PostConProjectRow[], start: string, end: string, 
         escape(project.completedAt?.slice(0, 10) ?? ""),
         escape((project.contractValueCents / 100).toFixed(2)),
         escape(BILLING_OPTIONS.find((o) => o.value === project.projectBillingStatus)?.label ?? project.projectBillingStatus ?? "Not Billed"),
+        escape(""),
         // Invoices can't be linked to a flat contract, so the project's own
         // list only belongs here when this is its only line.
         escape((project.changeOrders ?? []).length === 0 ? invoiceNumbers : ""),
@@ -496,7 +505,7 @@ function buildPostConCsv(rows: PostConProjectRow[], start: string, end: string, 
   const sovTotal = rows.flatMap((r) => r.items).reduce((s, i) => s + i.scheduledValueCents, 0);
   const coTotal = rows.flatMap((r) => r.changeOrders ?? []).reduce((s, c) => s + c.contractValueCents, 0);
   const wholeProjectTotal = rows.reduce((s, r) => s + (r.contractValueCents ?? 0), 0);
-  dataRows.push([escape("TOTAL"), escape(""), escape(""), escape(""), escape(((sovTotal + coTotal + wholeProjectTotal) / 100).toFixed(2)), escape(""), escape("")].join(","));
+  dataRows.push([escape("TOTAL"), escape(""), escape(""), escape(""), escape(((sovTotal + coTotal + wholeProjectTotal) / 100).toFixed(2)), escape(""), escape(""), escape("")].join(","));
   void end;
   return [headers, ...dataRows].join("\r\n");
 }
@@ -869,7 +878,7 @@ function PostConstructionTab({ start, end, search }: { start: string; end: strin
 
       <section className="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[960px] text-left text-sm">
+          <table className="w-full min-w-[1080px] text-left text-sm">
             <thead className="border-b border-gray-300 bg-gray-200 text-xs font-semibold uppercase text-gray-700">
               <tr>
                 <th className="px-3 py-2.5">Project</th>
@@ -877,6 +886,7 @@ function PostConstructionTab({ start, end, search }: { start: string; end: strin
                 <th className="w-px whitespace-nowrap px-3 py-2.5">Completed</th>
                 <th className="w-px whitespace-nowrap px-3 py-2.5 text-right">Value</th>
                 <th className="w-px whitespace-nowrap px-3 py-2.5">Status</th>
+                <th className="w-px whitespace-nowrap px-3 py-2.5" title="Issue date of the linked invoice, when available">Billed Date</th>
                 <th className="px-3 py-2.5">
                   <span className="flex items-center gap-1">
                     Invoice
@@ -899,13 +909,13 @@ function PostConstructionTab({ start, end, search }: { start: string; end: strin
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">Loading…</td></tr>
+                <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-400">Loading…</td></tr>
               ) : error ? (
-                <tr><td colSpan={8} className="px-4 py-8 text-center text-red-500">{error}</td></tr>
+                <tr><td colSpan={9} className="px-4 py-8 text-center text-red-500">{error}</td></tr>
               ) : !data || data.rows.length === 0 ? (
-                <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-500">{search.trim() ? `No results for "${search.trim()}".` : "No completed SOV items in this date range."}</td></tr>
+                <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-500">{search.trim() ? `No results for "${search.trim()}".` : "No completed SOV items in this date range."}</td></tr>
               ) : shownRows.length === 0 ? (
-                <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-500">Nothing matches these filters.</td></tr>
+                <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-500">Nothing matches these filters.</td></tr>
               ) : (
                 shownRows.map((project) => {
                   const lineRows = [
@@ -941,6 +951,7 @@ function PostConstructionTab({ start, end, search }: { start: string; end: strin
                             onChange={(status, reason) => updateProjectBillingStatus(project.projectId, status, reason)}
                           />
                         </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-gray-500 text-xs tabular-nums">—</td>
                         <td className="px-3 py-2.5">
                           <PostConInvoiceCell hs={hsFor(project.projectId)} />
                         </td>
@@ -1008,6 +1019,9 @@ function PostConstructionTab({ start, end, search }: { start: string; end: strin
                           />
                         )}
                       </td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-gray-500 text-xs tabular-nums">
+                        {billedDateLabel(row.type === "sov" ? row.item.billedDate : row.type === "co" ? row.co.billedDate : null)}
+                      </td>
                       <td className="px-3 py-2.5">
                         <span className="flex flex-wrap items-center gap-1.5">
                           {row.type !== "contract" && <BillingChips invoices={(row.type === "sov" ? row.item.invoices : row.co.invoices) ?? []} compact />}
@@ -1037,7 +1051,7 @@ function PostConstructionTab({ start, end, search }: { start: string; end: strin
                     {" "}across {shownRows.length} project{shownRows.length !== 1 ? "s" : ""}
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{fmt(totalCents)}</td>
-                  <td className="px-3 py-2.5" colSpan={4} />
+                  <td className="px-3 py-2.5" colSpan={5} />
                 </tr>
               </tfoot>
             )}
