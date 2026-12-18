@@ -12,13 +12,7 @@ const SENDER_NAME: Record<SenderKind, string> = { erp: "Sueep ERP", sueep: "Suee
 
 type Attachment = { filename: string; content: Buffer; mimeType?: string };
 
-/**
- * Sends one email of a given type. The type's setting on the Notifications
- * page can turn it off or add copies; the email is wrapped in the shared
- * layout and recorded in the Email Log. Throws when the provider rejects it,
- * same as before, so callers keep their own error handling.
- */
-export async function sendEmail(options: {
+export type SendEmailOptions = {
   type: EmailType;
   /** Leave out for types whose recipients are set on the Notifications page (toMode "recipients"). */
   to?: string | string[];
@@ -36,7 +30,35 @@ export async function sendEmail(options: {
   keepAttachments?: boolean;
   /** Language of the shared frame (footer); the caller writes the body in it */
   lang?: Lang;
-}): Promise<"SENT" | "OFF" | "SKIPPED" | "NO_RECIPIENTS"> {
+  /** A sender override for specifically configured mail workflows, never a global default. */
+  from?: string;
+  /** Invoice delivery being sent, so the Email Log is tied to its retry history. */
+  invoiceDeliveryId?: string;
+};
+
+export type SendEmailResult =
+  | { status: "SENT"; providerId: string | null; to: string[]; cc: string[] }
+  | { status: "OFF" | "SKIPPED" | "NO_RECIPIENTS"; providerId: null };
+
+export class EmailSendError extends Error {
+  constructor(message: string, readonly outcomeUncertain: boolean) {
+    super(message);
+    this.name = "EmailSendError";
+  }
+}
+
+/**
+ * Sends one email of a given type. The type's setting on the Notifications
+ * page can turn it off or add copies; the email is wrapped in the shared
+ * layout and recorded in the Email Log. Throws when the provider rejects it,
+ * same as before, so callers keep their own error handling.
+ */
+export async function sendEmail(options: SendEmailOptions): Promise<SendEmailResult["status"]> {
+  return (await sendEmailWithResult(options)).status;
+}
+
+/** Like sendEmail, but returns Resend's message id for invoice delivery tracking. */
+export async function sendEmailWithResult(options: SendEmailOptions): Promise<SendEmailResult> {
   const def = NOTIFICATIONS[options.type];
   const setting = await getNotificationSetting(options.type);
   const given = options.to == null ? [] : Array.isArray(options.to) ? options.to : [options.to];
@@ -48,15 +70,31 @@ export async function sendEmail(options: {
   // Several reply-to addresses are kept as one "a, b" string, the way the Email Log stores them.
   const givenReplyTo = Array.isArray(options.replyTo) ? uniqueAddresses(options.replyTo).join(", ") || undefined : options.replyTo;
   const replyTo = givenReplyTo ?? (def.sender === "sueep" ? await signedInEmail() : undefined);
-  const base = { type: options.type, to, cc, bcc: options.bcc ?? [], replyTo, subject: options.subject, html, attachments: options.attachments, link: options.link, sentBy: options.sentBy, keepAttachments: options.keepAttachments };
+  const base = {
+    type: options.type,
+    to,
+    cc,
+    bcc: options.bcc ?? [],
+    replyTo,
+    subject: options.subject,
+    html,
+    attachments: options.attachments,
+    link: options.link,
+    sentBy: options.sentBy,
+    keepAttachments: options.keepAttachments,
+    fromAddress: options.from,
+    invoiceDeliveryId: options.invoiceDeliveryId,
+  };
 
-  if (!to.length) return "NO_RECIPIENTS";
+  if (!to.length) return { status: "NO_RECIPIENTS", providerId: null };
   if (!setting.enabled) {
     await logEmail({ ...base, status: "OFF" });
-    return "OFF";
+    return { status: "OFF", providerId: null };
   }
   const { id } = await deliverEmail(base);
-  return id === null && !process.env.RESEND_API_KEY ? "SKIPPED" : "SENT";
+  return id === null && !process.env.RESEND_API_KEY
+    ? { status: "SKIPPED", providerId: null }
+    : { status: "SENT", providerId: id, to, cc };
 }
 
 /** Sends already-final HTML and logs the result. Used by sendEmail and the log's Resend button. */
@@ -69,6 +107,8 @@ export async function deliverEmail(e: {
   subject: string;
   html: string;
   attachments?: Attachment[];
+  fromAddress?: string;
+  invoiceDeliveryId?: string;
   link?: string | null;
   resentFromId?: string;
   sentBy?: string;
@@ -84,7 +124,7 @@ export async function deliverEmail(e: {
   const sender = e.type in NOTIFICATIONS ? NOTIFICATIONS[e.type as EmailType].sender : "erp";
   try {
     const { data, error } = await new Resend(apiKey).emails.send({
-      from: `${SENDER_NAME[sender]} <${FROM_ADDRESS}>`,
+      from: e.fromAddress ?? `${SENDER_NAME[sender]} <${FROM_ADDRESS}>`,
       to: e.to,
       subject: e.subject,
       html: e.html,
@@ -93,12 +133,13 @@ export async function deliverEmail(e: {
       bcc: e.bcc.length ? e.bcc : undefined,
       attachments: e.attachments?.map((a) => ({ filename: a.filename, content: a.content })),
     });
-    if (error) throw new Error(`Resend error: ${error.message}`);
+    if (error) throw new EmailSendError(`Resend error: ${error.message}`, false);
     await logEmail({ ...e, status: "SENT", providerId: data?.id ?? null });
     return { id: data?.id ?? null };
   } catch (err) {
     await logEmail({ ...e, status: "FAILED", error: err instanceof Error ? err.message : String(err) });
-    throw err;
+    if (err instanceof EmailSendError) throw err;
+    throw new EmailSendError(err instanceof Error ? err.message : String(err), true);
   }
 }
 
@@ -113,6 +154,8 @@ async function logEmail(e: {
   subject: string;
   html: string;
   attachments?: Attachment[];
+  fromAddress?: string;
+  invoiceDeliveryId?: string;
   link?: string | null;
   resentFromId?: string;
   sentBy?: string;
@@ -128,6 +171,7 @@ async function logEmail(e: {
     cc: e.cc.map(lower),
     bcc: e.bcc.map(lower),
     replyTo: e.replyTo ?? null,
+    fromAddress: e.fromAddress ?? null,
     subject: e.subject,
     status: e.status,
     error: e.error?.slice(0, 2000) ?? null,
@@ -137,6 +181,7 @@ async function logEmail(e: {
     link: e.link ?? null,
     resentFromId: e.resentFromId ?? null,
     sentBy: e.sentBy ?? null,
+    invoiceDeliveryId: e.invoiceDeliveryId ?? null,
   };
   const files = e.keepAttachments ? (e.attachments ?? []) : [];
   // A logging problem must never stop or fail the email itself.

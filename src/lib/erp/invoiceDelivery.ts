@@ -3,22 +3,21 @@
  *
  * Runs right after Approve. Where it goes comes from invoiceDestination.ts
  * (project override, building override, client company):
- * - Email or RealPage email inbox with a Send to: emailed from Sueep's
- *   address with HubSpot's PDF attached and its view/pay link, replies to the
- *   approver, logged in the Email Log (INVOICE_TO_CLIENT).
+ * - Email or RealPage email inbox with a Send to: emailed from the configured
+ *   invoice sender with a PDF attached and logged against its delivery.
  * - Procore, Coupa, vendor portal: Needs upload, with the portal link and
  *   the numbers to type.
  * - Anything else (no Send to, method Other, daily email limit reached, send
  *   failed): Needs sending, with the reason.
- * Each invoice gets one InvoiceDelivery row; Needs upload and Needs sending
- * stay on Ready to Send until someone marks them done or emails again.
+ * Each invoice gets one InvoiceDelivery row; concurrent sends are atomically
+ * claimed, and uncertain provider outcomes remain locked for reconciliation.
  *
  * Invoices the ERP made in QuickBooks (ERP_QBO_INVOICING_PLAN.md Phase 4)
  * go the same way, with QuickBooks' PDF attached. A sandbox (local dev)
  * Approve only emails the approver a test copy (emailSandboxTest).
  */
 import { prisma } from "@/lib/prisma";
-import { buildInvoiceSentBackEmail, escapeHtml, sendEmail } from "@/lib/email";
+import { buildInvoiceSentBackEmail, EmailSendError, escapeHtml, sendEmail, sendEmailWithResult } from "@/lib/email";
 import { DAILY_EMAIL_LIMIT, loadEmailQuota } from "./emailQuota";
 import { centsToDollars } from "./money";
 import { BILLING_METHOD_LABELS, PORTAL_METHODS, type BillingMethod } from "./clientCompanies";
@@ -31,6 +30,18 @@ export type DeliveryPlan =
   | { kind: "EMAIL"; to: string[]; cc: string[] }
   | { kind: "UPLOAD"; method: BillingMethod; portalUrl: string | null }
   | { kind: "MANUAL"; reason: string };
+
+const INVOICE_SENDER_ADDRESS = "accounting@sueep.com";
+
+function invoiceSender(): { from: string; replyTo: string } | { error: string } {
+  const from = process.env.INVOICE_RESEND_FROM?.trim();
+  const address = from?.match(/<([^>]+)>/)?.[1]?.trim() ?? from;
+  if (!from || !address || address.toLowerCase() !== INVOICE_SENDER_ADDRESS) {
+    return { error: `Invoice sending is not configured. Set INVOICE_RESEND_FROM to an authorized accounting@sueep.com sender.` };
+  }
+  const replyTo = process.env.INVOICE_REPLY_TO?.trim() || INVOICE_SENDER_ADDRESS;
+  return { from, replyTo };
+}
 
 export function planDelivery(d: InvoiceDestination | null): DeliveryPlan {
   const method = d?.method.value ?? null;
@@ -77,7 +88,10 @@ async function fetchPdf(url: string | null): Promise<Buffer | null> {
     try {
       const res = await fetch(url);
       const type = res.headers.get("content-type") ?? "";
-      if (res.ok && type.includes("pdf")) return Buffer.from(await res.arrayBuffer());
+      if (res.ok && type.includes("pdf")) {
+        const pdf = Buffer.from(await res.arrayBuffer());
+        if (pdf.subarray(0, 5).toString("ascii") === "%PDF-") return pdf;
+      }
     } catch {
       // Try again below.
     }
@@ -86,12 +100,7 @@ async function fetchPdf(url: string | null): Promise<Buffer | null> {
   return null;
 }
 
-function fmtDue(iso: string | null): string | null {
-  if (!iso) return null;
-  return new Date(iso).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
-}
-
-export function invoiceEmailHtml(inv: InvoiceForDelivery, clientName: string | null, hasPdf: boolean): string {
+export function invoiceEmailHtml(inv: InvoiceForDelivery, hasPdf: boolean): string {
   const rows = inv.lines
     .map(
       (l) =>
@@ -99,65 +108,161 @@ export function invoiceEmailHtml(inv: InvoiceForDelivery, clientName: string | n
         `<td style="padding:6px 8px;border-bottom:1px solid #eee;text-align:right;white-space:nowrap">${centsToDollars(l.amountCents)}</td></tr>`,
     )
     .join("");
-  const due = fmtDue(inv.dueDate);
   return [
-    `<p>Hello${clientName ? ` ${escapeHtml(clientName)}` : ""},</p>`,
-    `<p>Please find invoice <strong>${escapeHtml(inv.number ?? "")}</strong> for <strong>${escapeHtml(inv.title)}</strong>: ${centsToDollars(inv.totalCents)}${due ? `, due ${due}` : ""}.</p>`,
+    `<p>Hello,</p>`,
+    hasPdf
+      ? `<p>Please find attached the invoice for the completed services at <strong>${escapeHtml(inv.title)}</strong>.</p>`
+      : `<p>Invoice preview for the completed services at <strong>${escapeHtml(inv.title)}</strong>.</p>`,
+    `<p>The invoice includes a detailed breakdown of the services performed, units, work dates, quantities, and applicable charges.</p>`,
     `<table style="border-collapse:collapse;width:100%;font-size:14px">${rows}<tr><td style="padding:8px;font-weight:bold">Total</td><td style="padding:8px;text-align:right;font-weight:bold">${centsToDollars(inv.totalCents)}</td></tr></table>`,
     inv.viewUrl
       ? `<p style="margin:20px 0"><a href="${escapeHtml(inv.viewUrl)}" style="background:#E73C6E;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;display:inline-block">View and pay invoice</a></p>`
       : "",
     hasPdf ? `<p>The invoice PDF is attached.</p>` : "",
-    `<p>Thank you,<br>Sueep</p>`,
+    `<p>Please let us know if you have any questions.</p>`,
+    `<p>Thank you,<br>Sueep Accounting</p>`,
   ].join("");
 }
 
 /** The invoice's PDF: QuickBooks' own for ERP invoices, else HubSpot's. Null if it can't be had. */
 async function invoicePdf(inv: InvoiceForDelivery): Promise<Buffer | null> {
-  if (inv.qboInvoiceId) return qboGetPdf(`/invoice/${encodeURIComponent(inv.qboInvoiceId)}/pdf`).catch(() => null);
+  if (inv.qboInvoiceId) {
+    const pdf = await qboGetPdf(`/invoice/${encodeURIComponent(inv.qboInvoiceId)}/pdf`).catch(() => null);
+    return pdf && pdf.subarray(0, 5).toString("ascii") === "%PDF-" ? pdf : null;
+  }
   return fetchPdf(inv.pdfUrl);
 }
 
-/** Emails one invoice if the plan says email; returns null on success or the reason it wasn't sent. */
+/** Emails one invoice if the plan says email; missing PDFs fail closed. */
 async function emailInvoice(
   inv: InvoiceForDelivery,
-  dest: InvoiceDestination | null,
   plan: Extract<DeliveryPlan, { kind: "EMAIL" }>,
   replyTo: string,
   test?: { banner: string },
-): Promise<string | null> {
-  const quota = await loadEmailQuota();
-  if (quota.used + plan.to.length + plan.cc.length > DAILY_EMAIL_LIMIT) return "Daily email limit reached. Email again after it resets.";
-  const pdf = await invoicePdf(inv);
+  sender?: string,
+  deliveryId?: string,
+  sentBy?: string,
+): Promise<{ error: string | null; providerId: string | null; outcomeUncertain: boolean; sentTo: string[]; cc: string[] }> {
+  let quota;
   try {
-    const status = await sendEmail({
+    quota = await loadEmailQuota();
+  } catch (error) {
+    return {
+      error: `Could not check the email limit: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300),
+      providerId: null,
+      outcomeUncertain: false,
+      sentTo: [],
+      cc: [],
+    };
+  }
+  if (quota.used + plan.to.length + plan.cc.length > DAILY_EMAIL_LIMIT) return { error: "Daily email limit reached. Email again after it resets.", providerId: null, outcomeUncertain: false, sentTo: [], cc: [] };
+  const pdf = await invoicePdf(inv);
+  if (!pdf) return { error: "Invoice PDF is not available. Sending is blocked until the PDF can be retrieved.", providerId: null, outcomeUncertain: false, sentTo: [], cc: [] };
+  try {
+    const result = await sendEmailWithResult({
       type: test ? "INVOICE_PREVIEW" : "INVOICE_TO_CLIENT",
       to: plan.to,
       cc: plan.cc,
       replyTo,
-      subject: `${test ? "[Sandbox test] " : ""}Invoice ${inv.number ?? ""} from Sueep: ${inv.title}`.replace(/\s+/g, " "),
-      html: (test?.banner ?? "") + invoiceEmailHtml(inv, dest?.company?.name ?? null, !!pdf),
-      attachments: pdf ? [{ filename: `Sueep invoice ${inv.number ?? inv.qboInvoiceId ?? inv.hubspotInvoiceId}.pdf`, content: pdf, mimeType: "application/pdf" }] : undefined,
+      subject: `${test ? "[Sandbox test] " : ""}Invoice ${inv.number ?? ""} | ${inv.title}`.replace(/\s+/g, " "),
+      html: (test?.banner ?? "") + invoiceEmailHtml(inv, true),
+      attachments: [{ filename: `Sueep invoice ${inv.number ?? inv.qboInvoiceId ?? inv.hubspotInvoiceId}.pdf`, content: pdf, mimeType: "application/pdf" }],
       link: inv.link,
-      sentBy: replyTo,
+      sentBy: sentBy ?? replyTo,
+      from: test ? undefined : sender,
+      invoiceDeliveryId: deliveryId,
+      keepAttachments: !test,
     });
-    if (status === "SENT") return null;
-    if (status === "SKIPPED") return "Email isn't set up on this server, so it wasn't sent.";
-    return status === "OFF" ? "Invoice emails are turned off." : "No one to send it to.";
+    if (result.status === "SENT") {
+      return {
+        error: null,
+        providerId: result.providerId,
+        outcomeUncertain: false,
+        sentTo: result.to,
+        cc: result.cc,
+      };
+    }
+    if (result.status === "SKIPPED") return { error: "Email isn't set up on this server, so it wasn't sent.", providerId: null, outcomeUncertain: false, sentTo: [], cc: [] };
+    return { error: result.status === "OFF" ? "Invoice emails are turned off." : "No one to send it to.", providerId: null, outcomeUncertain: false, sentTo: [], cc: [] };
   } catch (e) {
-    return `Email failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300);
+    return {
+      error: `Email failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300),
+      providerId: null,
+      outcomeUncertain: e instanceof EmailSendError && e.outcomeUncertain,
+      sentTo: [],
+      cc: [],
+    };
   }
 }
 
-/** Right after Approve. Never throws: problems land on Needs sending. Returns a short result for the toast. */
+async function sendInvoiceDelivery(
+  deliveryId: string,
+  inv: InvoiceForDelivery,
+  plan: Extract<DeliveryPlan, { kind: "EMAIL" }>,
+  sentBy: string,
+): Promise<{ ok: boolean; note: string }> {
+  const claimed = await prisma.invoiceDelivery.updateMany({
+    where: { id: deliveryId, status: "NEEDS_SENDING" },
+    data: { status: "SENDING", reason: "Email delivery is in progress.", sentTo: plan.to, cc: plan.cc },
+  });
+  if (claimed.count !== 1) {
+    const current = await prisma.invoiceDelivery.findUnique({ where: { id: deliveryId }, select: { status: true, reason: true, sentTo: true } });
+    if (current?.status === "EMAILED" || current?.status === "DONE") return { ok: true, note: "This invoice has already been sent." };
+    if (current?.status === "SENDING") return { ok: false, note: "An email attempt is already in progress or needs delivery-status reconciliation." };
+    return { ok: false, note: current?.reason ?? "This invoice is not ready to send." };
+  }
+
+  const sender = invoiceSender();
+  if ("error" in sender) {
+    await prisma.invoiceDelivery.updateMany({
+      where: { id: deliveryId, status: "SENDING" },
+      data: { status: "NEEDS_SENDING", reason: sender.error, senderAddress: null },
+    });
+    return { ok: false, note: sender.error };
+  }
+
+  const result = await emailInvoice(inv, plan, sender.replyTo, undefined, sender.from, deliveryId, sentBy);
+  if (result.outcomeUncertain) {
+    const reason = `${result.error} Provider acceptance could not be confirmed; do not retry until Resend is checked.`;
+    await prisma.invoiceDelivery.updateMany({ where: { id: deliveryId, status: "SENDING" }, data: { reason, senderAddress: sender.from } });
+    return { ok: false, note: reason };
+  }
+  if (result.error) {
+    await prisma.invoiceDelivery.updateMany({
+      where: { id: deliveryId, status: "SENDING" },
+      data: { status: "NEEDS_SENDING", reason: result.error, senderAddress: sender.from },
+    });
+    return { ok: false, note: result.error };
+  }
+
+  const sent = await prisma.invoiceDelivery.updateMany({
+    where: { id: deliveryId, status: "SENDING" },
+    data: {
+      status: "EMAILED",
+      reason: null,
+      senderAddress: sender.from,
+      providerMessageId: result.providerId,
+      emailedAt: new Date(),
+      sentTo: result.sentTo,
+      cc: result.cc,
+    },
+  });
+  if (sent.count !== 1) return { ok: false, note: "The provider accepted the email, but delivery status needs reconciliation before retrying." };
+  return { ok: true, note: `Emailed to ${plan.to.join(", ")}.` };
+}
+
+/** Right after Approve. Delivery problems remain on Needs sending; approval is not repeated. */
 export async function deliverApprovedInvoice(inv: InvoiceForDelivery, approverEmail: string): Promise<string> {
   let dest: InvoiceDestination | null = null;
+  let destinationError: string | null = null;
   try {
     dest = withDraftRecipients(await loadDestination(inv.destType, inv.destId), inv.recipients);
-  } catch {
-    // Treated as no destination below.
+  } catch (error) {
+    destinationError = error instanceof Error ? error.message : String(error);
   }
-  const plan = planDelivery(dest);
+  const plan: DeliveryPlan = destinationError
+    ? { kind: "MANUAL", reason: `Could not load invoice destination: ${destinationError}` }
+    : planDelivery(dest);
   const base = {
     invoiceNumber: inv.number,
     title: inv.title,
@@ -172,29 +277,30 @@ export async function deliverApprovedInvoice(inv: InvoiceForDelivery, approverEm
     viewUrl: inv.viewUrl,
     pdfUrl: inv.pdfUrl,
     approvedByEmail: approverEmail,
+    lines: inv.lines,
+    dueDate: inv.dueDate ? new Date(inv.dueDate) : null,
   };
-
-  let row: { status: string; reason: string | null; sentTo: string[]; cc: string[]; emailedAt: Date | null };
-  if (plan.kind === "EMAIL") {
-    const failed = await emailInvoice(inv, dest, plan, approverEmail);
-    row = failed
-      ? { status: "NEEDS_SENDING", reason: failed, sentTo: [], cc: [], emailedAt: null }
-      : { status: "EMAILED", reason: null, sentTo: plan.to, cc: plan.cc, emailedAt: new Date() };
-  } else if (plan.kind === "UPLOAD") {
-    row = { status: "NEEDS_UPLOAD", reason: `Upload to ${BILLING_METHOD_LABELS[plan.method]}`, sentTo: [], cc: [], emailedAt: null };
-  } else {
-    row = { status: "NEEDS_SENDING", reason: plan.reason, sentTo: [], cc: [], emailedAt: null };
-  }
-  // QuickBooks invoices keep their lines and due date here; HubSpot ones read them from the link tables.
-  const qbo = inv.qboInvoiceId ? { lines: inv.lines, dueDate: inv.dueDate ? new Date(inv.dueDate) : null } : {};
-  await prisma.invoiceDelivery.upsert({
+  const initial = plan.kind === "UPLOAD"
+    ? { status: "NEEDS_UPLOAD", reason: `Upload to ${BILLING_METHOD_LABELS[plan.method]}`, sentTo: [], cc: [] }
+    : plan.kind === "EMAIL"
+      ? { status: "NEEDS_SENDING", reason: "Ready to send.", sentTo: plan.to, cc: plan.cc }
+      : { status: "NEEDS_SENDING", reason: plan.reason, sentTo: [], cc: [] };
+  const row = await prisma.invoiceDelivery.upsert({
     where: inv.qboInvoiceId ? { qboInvoiceId: inv.qboInvoiceId } : { hubspotInvoiceId: inv.hubspotInvoiceId! },
-    create: { hubspotInvoiceId: inv.hubspotInvoiceId, qboInvoiceId: inv.qboInvoiceId ?? null, ...qbo, ...base, ...row },
-    update: { ...qbo, ...base, ...row },
+    create: {
+      hubspotInvoiceId: inv.hubspotInvoiceId,
+      qboInvoiceId: inv.qboInvoiceId ?? null,
+      ...base,
+      ...initial,
+    },
+    update: {},
   });
-  if (row.status === "EMAILED") return `Emailed to ${row.sentTo.join(", ")}.`;
-  if (row.status === "NEEDS_UPLOAD") return `On Needs upload (${row.reason}).`;
-  return `On Needs sending: ${row.reason}`;
+  if (row.status === "EMAILED" || row.status === "DONE") return `Already sent to ${row.sentTo.join(", ")}.`;
+  if (row.status === "SENDING") return "Email delivery is in progress or needs delivery-status reconciliation.";
+  if (plan.kind === "UPLOAD") return `On Needs upload (${initial.reason}).`;
+  if (plan.kind === "MANUAL") return `On Needs sending: ${plan.reason}`;
+  const attempt = await sendInvoiceDelivery(row.id, inv, plan, approverEmail);
+  return attempt.ok ? attempt.note : `On Needs sending: ${attempt.note}`;
 }
 
 /**
@@ -207,8 +313,8 @@ export async function emailSandboxTest(inv: InvoiceForDelivery, approverEmail: s
   const banner =
     `<div style="background:#e0f2fe;border:1px solid #7dd3fc;border-radius:6px;padding:10px 12px;margin-bottom:16px;font-size:13px;color:#0c4a6e">` +
     `<strong>Sandbox test.</strong> Made in the QuickBooks sandbox company and sent only to you. On the live site: ${escapeHtml(describePlan(planDelivery(dest)))}</div>`;
-  const failed = await emailInvoice(inv, dest, { kind: "EMAIL", to: [approverEmail], cc: [] }, approverEmail, { banner });
-  return failed ? `Test email not sent: ${failed}` : `Test copy emailed to you.`;
+  const result = await emailInvoice(inv, { kind: "EMAIL", to: [approverEmail], cc: [] }, approverEmail, { banner }, undefined, undefined, approverEmail);
+  return result.error ? `Test email not sent: ${result.error}` : `Test copy emailed to you.`;
 }
 
 /** Email again after fixing the address (or the next day, past the limit). */
@@ -216,6 +322,7 @@ export async function emailAgain(deliveryId: string, email: string, lines: Invoi
   const d = await prisma.invoiceDelivery.findUnique({ where: { id: deliveryId } });
   if (!d) return { error: "Not found." };
   if (d.status === "EMAILED" || d.status === "DONE") return { error: "This one is already sent." };
+  if (d.status !== "NEEDS_SENDING") return { error: "This invoice is not ready for retry. Check its delivery status first." };
   const dest = await loadDestination(d.destType, d.destId);
   const plan = planDelivery(dest);
   if (plan.kind !== "EMAIL") return { error: plan.kind === "UPLOAD" ? "This client uses a portal. Upload it, then Mark done." : `${plan.reason}. Fix it on the company, building or project first.` };
@@ -233,13 +340,9 @@ export async function emailAgain(deliveryId: string, email: string, lines: Invoi
     destId: d.destId,
     link: d.link ?? "/erp/ready-to-send",
   };
-  const failed = await emailInvoice(inv, dest, plan, email);
-  if (failed) {
-    await prisma.invoiceDelivery.update({ where: { id: d.id }, data: { reason: failed } });
-    return { error: failed };
-  }
-  await prisma.invoiceDelivery.update({ where: { id: d.id }, data: { status: "EMAILED", reason: null, sentTo: plan.to, cc: plan.cc, emailedAt: new Date() } });
-  return { ok: true, note: `Emailed to ${plan.to.join(", ")}.` };
+  const result = await sendInvoiceDelivery(d.id, inv, plan, email);
+  if (result.ok) return { ok: true, note: result.note };
+  return { error: result.note };
 }
 
 export type DeliveryDoneDetails = {
@@ -356,8 +459,8 @@ export async function resubmitDelivery(deliveryId: string, email: string, detail
 export async function invoiceLinesFor(hubspotInvoiceId: string): Promise<{ lines: InvoiceForDelivery["lines"]; dueDate: string | null }> {
   const [months, units, sov] = await Promise.all([
     prisma.hubSpotContractInvoice.findMany({ where: { hubspotInvoiceId }, select: { amountCents: true, dueDate: true, period: { select: { periodStart: true, recurringContract: { select: { building: { select: { name: true } } } } } } } }),
-    prisma.hubSpotUnitInvoice.findMany({ where: { hubspotInvoiceId }, select: { unitNumber: true, amountCents: true, dueDate: true } }),
-    prisma.hubSpotSovInvoice.findMany({ where: { hubspotInvoiceId }, select: { amountCents: true, dueDate: true, sovItem: { select: { description: true } }, changeOrder: { select: { title: true } } } }),
+    prisma.hubSpotUnitInvoice.findMany({ where: { hubspotInvoiceId }, select: { unitNumber: true, amountCents: true, dueDate: true, invoiceLines: true } }),
+    prisma.hubSpotSovInvoice.findMany({ where: { hubspotInvoiceId }, select: { amountCents: true, dueDate: true, invoiceLines: true, sovItem: { select: { description: true } }, changeOrder: { select: { title: true } } } }),
   ]);
   const lines = [
     ...months.map((m) => ({
@@ -365,8 +468,36 @@ export async function invoiceLinesFor(hubspotInvoiceId: string): Promise<{ lines
       description: `Monthly contract, ${m.period.periodStart.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}`,
       amountCents: m.amountCents,
     })),
-    ...units.map((u) => ({ name: "Turn Over", description: u.unitNumber, amountCents: u.amountCents })),
-    ...sov.map((s) => ({ name: s.sovItem?.description ?? s.changeOrder?.title ?? "Line", description: s.changeOrder ? "Change order" : "", amountCents: s.amountCents })),
+    ...units.flatMap((u) => {
+      const saved = Array.isArray(u.invoiceLines)
+        ? u.invoiceLines.filter((line): line is { name: string; description: string; amountCents: number } =>
+            !!line &&
+            typeof line === "object" &&
+            "name" in line &&
+            typeof line.name === "string" &&
+            "description" in line &&
+            typeof line.description === "string" &&
+            "amountCents" in line &&
+            typeof line.amountCents === "number",
+          )
+        : [];
+      return saved.length ? saved : [{ name: "Turn Over", description: u.unitNumber, amountCents: u.amountCents }];
+    }),
+    ...sov.flatMap((s) => {
+      const saved = Array.isArray(s.invoiceLines)
+        ? s.invoiceLines.filter((line): line is { name: string; description: string; amountCents: number } =>
+            !!line &&
+            typeof line === "object" &&
+            "name" in line &&
+            typeof line.name === "string" &&
+            "description" in line &&
+            typeof line.description === "string" &&
+            "amountCents" in line &&
+            typeof line.amountCents === "number",
+          )
+        : [];
+      return saved.length ? saved : [{ name: s.sovItem?.description ?? s.changeOrder?.title ?? "Line", description: s.changeOrder ? "Change order" : "", amountCents: s.amountCents }];
+    }),
   ];
   const due = [...months, ...units, ...sov].find((r) => r.dueDate)?.dueDate ?? null;
   return { lines, dueDate: due?.toISOString() ?? null };

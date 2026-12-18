@@ -3511,6 +3511,8 @@ model HubSpotUnitInvoice {
   paidDate          DateTime?
   /// Sum of this unit's line items on the invoice.
   amountCents       Int
+  /// Detailed invoice lines for ERP-created drafts; null on older or externally linked invoices.
+  invoiceLines      Json?
   invoiceTotalCents Int?
   balanceDueCents   Int?
   viewUrl           String?
@@ -3566,6 +3568,8 @@ model HubSpotSovInvoice {
   paidDate          DateTime?
   /// This SOV item's / change order's share of the invoice.
   amountCents       Int
+  /// The exact ERP-created invoice line, including its description and work date.
+  invoiceLines      Json?
   invoiceTotalCents Int?
   balanceDueCents   Int?
   viewUrl           String?
@@ -4038,6 +4042,7 @@ model EmailLog {
   cc             String[]          @default([])
   bcc            String[]          @default([])
   replyTo        String?
+  fromAddress    String?
   subject        String
   /// SENT | FAILED | SKIPPED (email not set up on this server) | OFF (type turned off)
   status         String
@@ -4055,12 +4060,16 @@ model EmailLog {
   resentFromId   String?
   /// ERP user who resent it
   sentBy         String?
+  /// Set for invoice email attempts, allowing delivery retry history to be audited.
+  invoiceDeliveryId String?
+  invoiceDelivery   InvoiceDelivery? @relation(fields: [invoiceDeliveryId], references: [id], onDelete: SetNull)
   reads          EmailLogRead[]
   attachments    EmailAttachment[]
 
   @@index([createdAt])
   @@index([type, createdAt])
   @@index([status, createdAt])
+  @@index([invoiceDeliveryId, createdAt])
 }
 
 /// A file sent with an email written on a project's Communications tab, kept
@@ -4678,7 +4687,7 @@ model InvoiceDelivery {
   hubspotInvoiceId String?  @unique
   qboInvoiceId     String?  @unique
   invoiceNumber    String?
-  /// QuickBooks invoices only: the lines and due date as emailed, for Email again
+  /// Invoice lines and due date as sent, retained for email retries and history
   lines            Json?
   dueDate          DateTime?
   /// Building name or job title
@@ -4696,8 +4705,12 @@ model InvoiceDelivery {
   portalUrl        String?
   viewUrl          String?
   pdfUrl           String?
-  /// EMAILED | NEEDS_UPLOAD | NEEDS_SENDING | DONE
+  /// EMAILED | NEEDS_UPLOAD | NEEDS_SENDING | SENDING | DONE
   status           String
+  /// Configured sender used for a client invoice email
+  senderAddress    String?
+  /// Provider acceptance ID from Resend, when available
+  providerMessageId String?
   /// Why it's on Needs sending, e.g. "No Send to address"
   reason           String?
   sentTo           String[] @default([])
@@ -4720,6 +4733,7 @@ model InvoiceDelivery {
   /// Why the client sent it back, while portalStatus is SENT_BACK
   sentBackReason   String?
   statusChanges    InvoiceDeliveryStatusChange[]
+  emailLogs       EmailLog[]
 
   @@index([status])
 }

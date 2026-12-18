@@ -92,12 +92,14 @@ scripts/                 one-off and maintenance scripts (see below)
 | **Neon** | Postgres database | console.neon.tech | `DATABASE_URL`, `DIRECT_URL` |
 | **Vercel** | Hosting, env vars, crons | vercel.com (team for contact@sueep.com) | sets `VERCEL_ENV`, `VERCEL_URL` |
 | **Firebase** | ERP sign-in (email/password), file uploads (Storage) | console.firebase.google.com | `NEXT_PUBLIC_FIREBASE_*` |
-| **Resend** | All outgoing email, sent from `noreply@mail.sueep.com` | resend.com | `RESEND_API_KEY`, `RESEND_FROM` |
+| **Resend** | General mail uses `RESEND_FROM`; invoices can use the separate `INVOICE_RESEND_FROM` and optional monitored `INVOICE_REPLY_TO` | resend.com | `RESEND_API_KEY`, `RESEND_FROM`, `INVOICE_RESEND_FROM`, `INVOICE_REPLY_TO` |
 | **QuickBooks Online** | Nightly P&L and A/R sync, invoices sent to QuickBooks | Intuit Developer app; connect from ERP → QuickBooks | `QBO_*` |
 | **HubSpot** | Deals ↔ projects, invoice and payment sync, walk dates, webhook | HubSpot private app | `HUBSPOT_*` |
 | **Stripe** | Website residential painting checkout | dashboard.stripe.com; webhook to `/api/webhooks/stripe` | `STRIPE_*` |
 | **Meta** | Ad spend page | See [META_ADS_SETUP.md](META_ADS_SETUP.md) | `META_*` |
 | **DocuSeal** | Legacy: real estate agreement signing only. Change order contracts are now made in the ERP | docuseal.com | `DOCUSEAL_*` |
+
+Invoice delivery uses `INVOICE_RESEND_FROM` without changing the sender for other email types. Before setting it in staging or production, an administrator must verify `sueep.com` and authorize `accounting@sueep.com` in Resend, then confirm `accounting@sueep.com` is monitored (or set `INVOICE_REPLY_TO` to a monitored mailbox). The application does not verify Resend domain status.
 
 **Reconnecting QuickBooks:** if the ERP shows a "reconnect QuickBooks" banner (the token was revoked or expired), a QuickBooks admin opens ERP → QuickBooks and clicks Connect. The next nightly sync confirms it worked. If the Intuit app's keys change, update `QBO_CLIENT_ID` / `QBO_CLIENT_SECRET` in Vercel, redeploy, and then reconnect. `QBO_REDIRECT_URI` must exactly match a Redirect URI on the Intuit app.
 

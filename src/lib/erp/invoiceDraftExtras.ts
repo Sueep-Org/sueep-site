@@ -128,7 +128,7 @@ export async function emailDraftPreview(kind: DraftKind | "qbo", rowId: string, 
       type: "INVOICE_PREVIEW",
       to: toEmail,
       subject: `[Preview] Invoice from Sueep: ${draft.title}`,
-      html: banner + invoiceEmailHtml(inv, draft.destination?.company?.name ?? null, false),
+      html: banner + invoiceEmailHtml(inv, false),
       link: "/erp/ready-to-send",
       sentBy: toEmail,
     });

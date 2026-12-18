@@ -251,16 +251,21 @@ export default async function ReadyToSendPage() {
   const rank = (d: (typeof waitingDeliveries)[number]) => (d.portalStatus === "SENT_BACK" ? 0 : cutoffs.get(d.id)?.state === "MISSED" ? 1 : cutoffs.get(d.id) ? 2 : 3);
   const ordered = [...waitingDeliveries].sort((a, b) => rank(a) - rank(b));
   for (const d of ordered) {
-    const { lines } = d.hubspotInvoiceId ? await invoiceLinesFor(d.hubspotInvoiceId) : { lines: (d.lines ?? []) as DeliveryRow["lines"] };
+    const savedLines = Array.isArray(d.lines) ? (d.lines as DeliveryRow["lines"]) : null;
+    const { lines } = savedLines
+      ? { lines: savedLines }
+      : d.hubspotInvoiceId
+        ? await invoiceLinesFor(d.hubspotInvoiceId)
+        : { lines: [] };
     deliveryRows.push({
       id: d.id,
-      status: d.portalStatus === "SENT_BACK" ? "SENT_BACK" : d.status === "NEEDS_UPLOAD" ? "NEEDS_UPLOAD" : "NEEDS_SENDING",
+      status: d.portalStatus === "SENT_BACK" ? "SENT_BACK" : d.status === "NEEDS_UPLOAD" ? "NEEDS_UPLOAD" : d.status === "SENDING" ? "SENDING" : "NEEDS_SENDING",
       title: d.title,
       invoiceNumber: d.invoiceNumber,
       totalCents: d.totalCents,
       reason: d.portalStatus === "SENT_BACK" ? `Sent back: ${d.sentBackReason ?? "no reason given"}` : d.reason,
       // Portal uploads for a job: the whole SOV as a pay app, for typing into Procore and the like.
-      payApp: d.destType === "PROJECT" && d.status !== "NEEDS_SENDING" && PORTAL_METHODS.includes(d.method as (typeof PORTAL_METHODS)[number]) ? await loadPayApp(d.destId, d) : null,
+      payApp: d.destType === "PROJECT" && d.status === "NEEDS_UPLOAD" && PORTAL_METHODS.includes(d.method as (typeof PORTAL_METHODS)[number]) ? await loadPayApp(d.destId, d) : null,
       cutoff: cutoffs.has(d.id) ? { text: deliveryCutoffText(cutoffs.get(d.id)!), missed: cutoffs.get(d.id)!.state === "MISSED" } : null,
       uploadedBy: d.doneByEmail ? (uploaderNames.get(d.doneByEmail.toLowerCase()) ?? d.doneByEmail.split("@")[0]!) : null,
       portalReference: d.portalReference,
@@ -293,7 +298,7 @@ export default async function ReadyToSendPage() {
         ? null
         : "No HubSpot deal linked, so it can't be drafted here",
     ...destinationSummary(destinations.get(g.key) ?? null),
-    items: g.items.map((i) => ({ key: i.key, kind: i.kind, title: i.title, lineDescription: i.lineDescription, cents: i.cents, doneKey: i.doneKey, href: i.href })),
+    items: g.items.map((i) => ({ key: i.key, kind: i.kind, title: i.title, lineDescription: i.lineDescription, cents: i.cents, doneKey: i.doneKey, href: i.href, billingIssue: i.billingIssue, parts: i.parts })),
   }));
 
 

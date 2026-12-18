@@ -75,7 +75,7 @@ export type QboDraftsInfo = {
 export type DeliveryRow = {
   id: string;
   /** SENT_BACK: uploaded, then sent back by the client to fix and resubmit */
-  status: "NEEDS_UPLOAD" | "NEEDS_SENDING" | "SENT_BACK";
+  status: "NEEDS_UPLOAD" | "NEEDS_SENDING" | "SENDING" | "SENT_BACK";
   title: string;
   invoiceNumber: string | null;
   totalCents: number;
@@ -102,7 +102,17 @@ export type DeliveryRow = {
   approvedAt: string;
 };
 
-export type BillableItemRow = { key: string; kind: "TURN" | "SOV" | "CO"; title: string; lineDescription: string; cents: number; doneKey: string; href: string };
+export type BillableItemRow = {
+  key: string;
+  kind: "TURN" | "SOV" | "CO";
+  title: string;
+  lineDescription: string;
+  cents: number;
+  doneKey: string;
+  href: string;
+  billingIssue: string | null;
+  parts: { name: string; cents: number }[];
+};
 
 export type BillableGroupRow = {
   key: string;
@@ -894,7 +904,7 @@ function ReadyToBill({ groups, pick }: { groups: BillableGroupRow[]; /** Item ke
   useEffect(() => {
     if (!pick) return;
     const group = groups.find((g) => g.items.some((i) => i.key === pick));
-    if (!group || group.blocker) {
+    if (!group || group.blocker || group.items.find((i) => i.key === pick)?.billingIssue) {
       setPickMissing(true);
       return;
     }
@@ -925,6 +935,7 @@ function ReadyToBill({ groups, pick }: { groups: BillableGroupRow[]; /** Item ke
   async function draft() {
     const picks = [];
     for (const i of pickedItems) {
+      if (i.billingIssue) return toast(`${i.lineDescription}: ${i.billingIssue}`);
       const cents = parseMoneyInput(amountOf(i));
       if (cents == null || cents < 0) return toast(`Check the amount for ${i.title}.`);
       picks.push({ key: i.key, amountCents: cents });
@@ -964,13 +975,13 @@ function ReadyToBill({ groups, pick }: { groups: BillableGroupRow[]; /** Item ke
         <p className="rounded-lg border border-dashed border-gray-300 bg-white p-6 text-center text-sm text-gray-500">Nothing finished is waiting to be billed.</p>
       ) : (
         groups.map((g) => {
-          const keys = g.items.map((i) => i.key);
-          const all = keys.every((k) => picked.has(k));
+          const keys = g.items.filter((i) => !i.billingIssue).map((i) => i.key);
+          const all = keys.length > 0 && keys.every((k) => picked.has(k));
           return (
             <div key={g.key} id={`bill-${g.key}`} className="scroll-mt-24 rounded-lg border border-gray-200 bg-white shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-2">
                 <label className="flex items-center gap-2 font-medium text-gray-900">
-                  <input type="checkbox" checked={all} disabled={!!g.blocker} onChange={(e) => toggle(keys, e.target.checked)} />
+                  <input type="checkbox" checked={all} disabled={!!g.blocker || keys.length === 0} onChange={(e) => toggle(keys, e.target.checked)} />
                   {g.name}
                   <span className="text-xs font-normal text-gray-500">{g.type === "BUILDING" ? "Building" : "Job"}</span>
                 </label>
@@ -983,7 +994,7 @@ function ReadyToBill({ groups, pick }: { groups: BillableGroupRow[]; /** Item ke
                   {g.items.map((i) => (
                     <tr key={i.key}>
                       <td className="w-8 px-4 py-1.5">
-                        <input type="checkbox" aria-label={`Bill ${i.title}`} checked={picked.has(i.key)} disabled={!!g.blocker} onChange={(e) => toggle([i.key], e.target.checked)} />
+                        <input type="checkbox" aria-label={`Bill ${i.title}`} checked={picked.has(i.key)} disabled={!!g.blocker || !!i.billingIssue} title={i.billingIssue ?? undefined} onChange={(e) => toggle([i.key], e.target.checked)} />
                       </td>
                       <td className="py-1.5 pr-2">
                         <a href={i.href} className="text-gray-900 hover:text-pink-600">
@@ -992,6 +1003,12 @@ function ReadyToBill({ groups, pick }: { groups: BillableGroupRow[]; /** Item ke
                         <span className="ml-2 text-xs text-gray-500">
                           {i.kind === "TURN" ? "Unit turn" : i.kind === "SOV" ? "SOV line" : "Change order"} · done {fmtDay(i.doneKey)}
                         </span>
+                        {i.parts.length > 0 && (
+                          <span className="block text-xs text-gray-500">
+                            {i.parts.map((part) => `${part.name} ${centsToDollars(part.cents)}`).join(" · ")}
+                          </span>
+                        )}
+                        {i.billingIssue && <span className="block text-xs text-red-700">{i.billingIssue}</span>}
                       </td>
                       <td className="px-4 py-1.5 text-right">
                         <input
@@ -999,6 +1016,8 @@ function ReadyToBill({ groups, pick }: { groups: BillableGroupRow[]; /** Item ke
                           value={amountOf(i)}
                           onChange={(e) => setAmounts((a) => ({ ...a, [i.key]: e.target.value }))}
                           inputMode="decimal"
+                          disabled={i.kind === "TURN" || !!i.billingIssue}
+                          title={i.kind === "TURN" ? "Turnover totals cannot be edited because service prices must match the approved amount." : i.billingIssue ?? undefined}
                           className={`${inputClass.sm} w-28 text-right tabular-nums`}
                         />
                       </td>
@@ -1039,7 +1058,7 @@ function NeedsSending({ rows }: { rows: DeliveryRow[] }) {
     <section className="space-y-2">
       <p className="flex items-center gap-1 text-xs text-gray-500">
         Approved, but not with the client yet. Click one for its lines and links.
-        <InfoTip text="Portal clients: open the portal, upload the PDF with these amounts (click an amount to copy it), then Mark uploaded with the portal's number or a screenshot. Sent back: fix it in the portal, then Resubmit. Email problems: fix the address on the company, building or project, then Email again from the menu." />
+        <InfoTip text="Portal clients: open the portal, upload the PDF with these amounts (click an amount to copy it), then Mark uploaded with the portal's number or a screenshot. Sent back: fix it in the portal, then Resubmit. Email problems: fix the address on the company, building or project, then Email again from the menu. A sending status with an unclear provider result must be reconciled in Resend before retrying." />
       </p>
       <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white shadow-sm">
         {rows.map((r) => {
@@ -1073,9 +1092,13 @@ function NeedsSending({ rows }: { rows: DeliveryRow[] }) {
                   </span>
                 )}
                 <span className="font-semibold tabular-nums text-gray-900">{centsToDollars(r.totalCents)}</span>
-                <Button size="xs" disabled={busy !== null} onClick={() => setMarking(r)}>
-                  {r.status === "SENT_BACK" ? "Resubmit" : r.status === "NEEDS_UPLOAD" ? "Mark uploaded" : "Mark sent"}
-                </Button>
+                {r.status === "SENDING" ? (
+                  <span className="text-xs text-amber-800">Sending / reconcile status</span>
+                ) : (
+                  <Button size="xs" disabled={busy !== null} onClick={() => setMarking(r)}>
+                    {r.status === "SENT_BACK" ? "Resubmit" : r.status === "NEEDS_UPLOAD" ? "Mark uploaded" : "Mark sent"}
+                  </Button>
+                )}
                 <RowMenu
                   label={`More for ${r.title}`}
                   disabled={busy !== null}

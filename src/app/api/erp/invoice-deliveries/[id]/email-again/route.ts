@@ -12,10 +12,12 @@ export async function POST(_req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const d = await prisma.invoiceDelivery.findUnique({ where: { id }, select: { hubspotInvoiceId: true, lines: true, dueDate: true } });
   if (!d) return NextResponse.json({ error: "Not found" }, { status: 404 });
-  // QuickBooks invoices keep their lines on the delivery row.
-  const { lines, dueDate } = d.hubspotInvoiceId
-    ? await invoiceLinesFor(d.hubspotInvoiceId)
-    : { lines: (d.lines ?? []) as InvoiceForDelivery["lines"], dueDate: d.dueDate?.toISOString() ?? null };
-  const result = await emailAgain(id, auth.email, lines, dueDate);
+  const savedLines = Array.isArray(d.lines) ? (d.lines as InvoiceForDelivery["lines"]) : null;
+  const snapshot = savedLines
+    ? { lines: savedLines, dueDate: d.dueDate?.toISOString() ?? null }
+    : d.hubspotInvoiceId
+      ? await invoiceLinesFor(d.hubspotInvoiceId)
+      : { lines: [], dueDate: d.dueDate?.toISOString() ?? null };
+  const result = await emailAgain(id, auth.email, snapshot.lines, snapshot.dueDate);
   return "error" in result ? NextResponse.json(result, { status: 400 }) : NextResponse.json(result);
 }

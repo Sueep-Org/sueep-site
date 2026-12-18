@@ -21,7 +21,7 @@ export const PORTAL_PICKABLE: readonly PortalStatus[] = ["UNDER_REVIEW", "APPROV
 
 /** On Ready to Send's Needs sending: not with the client yet, or sent back by the client to fix and resubmit. */
 export const DELIVERY_WAITING_WHERE = {
-  OR: [{ status: { in: ["NEEDS_UPLOAD", "NEEDS_SENDING"] } }, { portalStatus: "SENT_BACK" }],
+  OR: [{ status: { in: ["NEEDS_UPLOAD", "NEEDS_SENDING", "SENDING"] } }, { portalStatus: "SENT_BACK" }],
 } satisfies Prisma.InvoiceDeliveryWhereInput;
 
 export function isPortalStatus(v: unknown): v is PortalStatus {

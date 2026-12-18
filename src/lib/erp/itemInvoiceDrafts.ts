@@ -51,6 +51,8 @@ export type BillableItem = {
   cents: number;
   /** A turn's priced services, one QuickBooks line each (empty when it has none) */
   parts: { name: string; cents: number }[];
+  /** Why the source amount cannot be represented safely as billable lines. */
+  billingIssue: string | null;
   doneKey: string;
   projectId: string;
   href: string;
@@ -74,7 +76,7 @@ function unitLabel(unitNumber: string): string {
 }
 const NOT_VOIDED = { status: { not: "voided" } };
 
-/** A turn's services at today's building prices, plus its Other work, one invoice line each. */
+/** A turn's services at the building's configured prices, plus its Other work. */
 function turnParts(settings: Pick<PricingSettings, "nextDayPct" | "turnoverPackage">, tr: {
   requestType: string;
   bedrooms: number | null;
@@ -116,26 +118,26 @@ function turnParts(settings: Pick<PricingSettings, "nextDayPct" | "turnoverPacka
     selectedCustomLineItemIds: Array.isArray(tr.selectedCustomLineItemIds) ? tr.selectedCustomLineItemIds.filter((v): v is string => typeof v === "string") : [],
     nextDayUpcharge: tr.nextDayUpcharge,
   });
-  const parts = pricing.lines.filter((l) => l.cents > 0);
-  if (tr.otherWork && tr.otherCents) parts.push({ name: tr.otherDescription?.trim() || "Other work", cents: tr.otherCents });
+  const parts = [...pricing.lines];
+  if (tr.otherWork && tr.otherCents != null) parts.push({ name: tr.otherDescription?.trim() || "Other work", cents: tr.otherCents });
   return parts;
 }
 
 /**
- * An item's invoice lines. A turn gets one per service, priced so they add up
- * to the amount billed: when that differs from the services at list price (a
- * hand-edited price, or building prices changed since), each service gets its
- * share and the last takes the rounding. Anything else is one line.
+ * A turn gets one line per service only when those saved service prices match
+ * the approved total; never allocate a unit total across services.
  */
 function itemLines(item: BillableItem, amountCents: number): { name: string; amountCents: number }[] {
-  const listed = item.parts.reduce((sum, p) => sum + p.cents, 0);
-  if (!listed) return [{ name: item.lineName, amountCents }];
-  let left = amountCents;
-  return item.parts.map((p, i) => {
-    const cents = i === item.parts.length - 1 ? left : Math.round((p.cents * amountCents) / listed);
-    left -= cents;
-    return { name: p.name, amountCents: cents };
-  });
+  if (item.kind === "TURN") {
+    if (item.billingIssue) throw new Error(item.billingIssue);
+    if (amountCents !== item.cents) throw new Error("Turnover service amounts must match the saved approved total.");
+    return item.parts.map(({ name, cents }) => ({ name, amountCents: cents }));
+  }
+  return [{ name: item.lineName, amountCents }];
+}
+
+function itemLineDescription(item: BillableItem): string {
+  return `${item.lineDescription} · Work date ${item.doneKey}`;
 }
 
 /** Where an item's invoice belongs: its job's own deal, else its building's. */
@@ -240,15 +242,29 @@ export async function loadBillableGroups(only?: Set<string>): Promise<BillableGr
     const tr = t.turnoverRequest!;
     if (normalizeBillingStatus(tr.billingStatus ?? t.billingStatus) !== "NOT_BILLED") continue;
     const g = groupFor(t);
+    const parts = turnParts(pricingSettings, tr);
+    const amountCents = tr.approvedPriceCents ?? tr.priceCents;
+    const serviceTotalCents = parts.reduce((sum, part) => sum + part.cents, 0);
+    const unpricedServices = parts.filter((part) => part.cents <= 0).map((part) => part.name);
+    const billingIssue =
+      amountCents == null || amountCents <= 0
+        ? "No verified billable amount is saved for this unit."
+        : parts.length === 0
+          ? "No separately priced services are available for this unit."
+          : unpricedServices.length > 0
+            ? `Missing or nonpositive price for: ${unpricedServices.join(", ")}. Reconcile pricing before billing.`
+          : serviceTotalCents !== amountCents
+            ? `Service prices total ${(serviceTotalCents / 100).toFixed(2)}, but the saved approved unit amount is ${(amountCents / 100).toFixed(2)}. Reconcile pricing before billing.`
+            : null;
     add(g, {
       key: `TURN:${tr.id}`,
       kind: "TURN",
       title: t.jobTitle,
       lineName: "Turn Over",
       lineDescription: `${g.name} - ${unitLabel(tr.unitNumber!)}`,
-      // Same amount the Billing page shows for a turn.
-      cents: tr.approvedPriceCents ?? tr.priceCents ?? t.contractValueCents ?? 0,
-      parts: turnParts(pricingSettings, tr),
+      cents: amountCents ?? 0,
+      parts,
+      billingIssue,
       doneKey: t.turnoverCompletedAt ? todayEasternKey(t.turnoverCompletedAt) : utcDateKey(t.projectEndDate!),
       projectId: t.id,
       href: `/erp/projects/${t.id}`,
@@ -264,6 +280,7 @@ export async function loadBillableGroups(only?: Set<string>): Promise<BillableGr
       lineDescription: p.jobTitle,
       cents: i.scheduledValueCents,
       parts: [],
+      billingIssue: i.scheduledValueCents <= 0 ? "No verified billable amount is saved for this SOV line." : null,
       doneKey: utcDateKey(i.completedAt ?? i.updatedAt),
       projectId: p.id,
       href: `/erp/projects/${p.id}`,
@@ -279,6 +296,7 @@ export async function loadBillableGroups(only?: Set<string>): Promise<BillableGr
       lineDescription: `${co.project.jobTitle} - Change order`,
       cents: co.contractValueCents ?? 0,
       parts: [],
+      billingIssue: co.contractValueCents == null || co.contractValueCents <= 0 ? "No verified billable amount is saved for this change order." : null,
       doneKey: utcDateKey(co.completedAt ?? co.updatedAt),
       projectId: co.project.id,
       href: `/erp/projects/${co.project.id}/change-orders/${co.id}`,
@@ -304,6 +322,16 @@ export async function draftItems(picks: { key: string; amountCents: number }[], 
   const toQuickBooks = await draftsGoToQuickBooks();
 
   for (const g of groups) {
+    const issue = g.items.find((item) => item.billingIssue)?.billingIssue;
+    if (issue) {
+      results.push({ group: g.name, ok: false, note: issue });
+      continue;
+    }
+    const changedTurnAmount = g.items.find((item) => item.kind === "TURN" && amountByKey.get(item.key) !== item.cents);
+    if (changedTurnAmount) {
+      results.push({ group: g.name, ok: false, note: `${changedTurnAmount.lineDescription}: turnover service amounts must match the saved approved total.` });
+      continue;
+    }
     if (toQuickBooks) {
       const dest = g.type === "BUILDING" ? await loadBuildingInvoiceDestination(g.id) : await loadProjectInvoiceDestination(g.id);
       if (!dest?.company) {
@@ -316,7 +344,7 @@ export async function draftItems(picks: { key: string; amountCents: number }[], 
           projectId: i.projectId,
           lineKind: i.kind,
           name: l.name,
-          description: i.lineDescription,
+          description: itemLineDescription(i),
           amountCents: l.amountCents,
           serviceDateKey: i.doneKey,
         })),
@@ -329,7 +357,13 @@ export async function draftItems(picks: { key: string; amountCents: number }[], 
       results.push({ group: g.name, ok: false, note: g.type === "BUILDING" ? "No HubSpot deal is linked to this building." : "No HubSpot deal is linked to this job." });
       continue;
     }
-    const lines = g.items.map((i) => ({ name: i.lineName, description: i.lineDescription, amountCents: amountByKey.get(i.key) ?? i.cents }));
+    const lines = g.items.flatMap((i) =>
+      itemLines(i, amountByKey.get(i.key) ?? i.cents).map((line) => ({
+        name: line.name,
+        description: itemLineDescription(i),
+        amountCents: line.amountCents,
+      })),
+    );
     let invoiceId: string | null = null;
     try {
       const dest = g.type === "BUILDING" ? await loadBuildingInvoiceDestination(g.id) : await loadProjectInvoiceDestination(g.id);
@@ -345,14 +379,19 @@ export async function draftItems(picks: { key: string; amountCents: number }[], 
       const link = { hubspotInvoiceId: invoiceId, manual: true, linkedByName: "ERP draft", ...snap };
 
       const writes = [];
-      for (const [idx, item] of g.items.entries()) {
-        const amountCents = lines[idx]!.amountCents;
+      for (const item of g.items) {
+        const amountCents = item.kind === "TURN" ? item.parts.reduce((sum, part) => sum + part.cents, 0) : amountByKey.get(item.key) ?? item.cents;
         const [kind, id] = item.key.split(":") as [ItemKind, string];
         if (kind === "TURN") {
           const tr = await prisma.turnoverRequest.findUniqueOrThrow({ where: { id }, select: { buildingId: true, unitNumber: true } });
-          writes.push(prisma.hubSpotUnitInvoice.create({ data: { ...link, buildingId: tr.buildingId!, unitNumber: tr.unitNumber!, turnoverRequestId: id, amountCents } }));
+          const invoiceLines = itemLines(item, item.cents).map((line) => ({
+            ...line,
+            description: itemLineDescription(item),
+          }));
+          writes.push(prisma.hubSpotUnitInvoice.create({ data: { ...link, buildingId: tr.buildingId!, unitNumber: tr.unitNumber!, turnoverRequestId: id, amountCents, invoiceLines } }));
         } else {
-          writes.push(prisma.hubSpotSovInvoice.create({ data: { ...link, projectId: item.projectId, ...(kind === "SOV" ? { sovItemId: id } : { changeOrderId: id }), amountCents } }));
+          const invoiceLines = itemLines(item, amountCents).map((line) => ({ ...line, description: itemLineDescription(item) }));
+          writes.push(prisma.hubSpotSovInvoice.create({ data: { ...link, projectId: item.projectId, ...(kind === "SOV" ? { sovItemId: id } : { changeOrderId: id }), amountCents, invoiceLines } }));
         }
       }
       writes.push(
@@ -490,18 +529,44 @@ export async function loadWaitingItemDrafts() {
   const drafts = await prisma.itemInvoiceDraft.findMany({ where: { status: "DRAFT" }, orderBy: { createdAt: "asc" } });
   const ids = drafts.map((d) => d.hubspotInvoiceId);
   const [units, sov] = await Promise.all([
-    prisma.hubSpotUnitInvoice.findMany({ where: { hubspotInvoiceId: { in: ids } }, select: { hubspotInvoiceId: true, unitNumber: true, amountCents: true, dueDate: true } }),
-    prisma.hubSpotSovInvoice.findMany({
-      where: { hubspotInvoiceId: { in: ids } },
-      select: { hubspotInvoiceId: true, amountCents: true, dueDate: true, sovItem: { select: { description: true } }, changeOrder: { select: { title: true } } },
-    }),
+    prisma.hubSpotUnitInvoice.findMany({ where: { hubspotInvoiceId: { in: ids } }, select: { hubspotInvoiceId: true, unitNumber: true, amountCents: true, dueDate: true, invoiceLines: true } }),
+    prisma.hubSpotSovInvoice.findMany({ where: { hubspotInvoiceId: { in: ids } }, select: { hubspotInvoiceId: true, amountCents: true, dueDate: true, invoiceLines: true, sovItem: { select: { description: true } }, changeOrder: { select: { title: true } } } }),
   ]);
   return drafts.map((d) => {
     const lines = [
-      ...units.filter((u) => u.hubspotInvoiceId === d.hubspotInvoiceId).map((u) => ({ name: "Turn Over", description: unitLabel(u.unitNumber), amountCents: u.amountCents, due: u.dueDate })),
+      ...units.filter((u) => u.hubspotInvoiceId === d.hubspotInvoiceId).flatMap((u) => {
+        const saved = Array.isArray(u.invoiceLines)
+          ? u.invoiceLines.filter((line): line is { name: string; description: string; amountCents: number } =>
+              !!line &&
+              typeof line === "object" &&
+              "name" in line &&
+              typeof line.name === "string" &&
+              "description" in line &&
+              typeof line.description === "string" &&
+              "amountCents" in line &&
+              typeof line.amountCents === "number",
+            )
+          : [];
+        return (saved.length ? saved : [{ name: "Turn Over", description: unitLabel(u.unitNumber), amountCents: u.amountCents }]).map((line) => ({ ...line, due: u.dueDate }));
+      }),
       ...sov
         .filter((s) => s.hubspotInvoiceId === d.hubspotInvoiceId)
-        .map((s) => ({ name: s.sovItem?.description ?? s.changeOrder?.title ?? "Line", description: s.changeOrder ? "Change order" : "SOV line", amountCents: s.amountCents, due: s.dueDate })),
+        .flatMap((s) => {
+          const saved = Array.isArray(s.invoiceLines)
+            ? s.invoiceLines.filter((line): line is { name: string; description: string; amountCents: number } =>
+                !!line &&
+                typeof line === "object" &&
+                "name" in line &&
+                typeof line.name === "string" &&
+                "description" in line &&
+                typeof line.description === "string" &&
+                "amountCents" in line &&
+                typeof line.amountCents === "number",
+              )
+            : [];
+          const fallback = [{ name: s.sovItem?.description ?? s.changeOrder?.title ?? "Line", description: s.changeOrder ? "Change order" : "SOV line", amountCents: s.amountCents }];
+          return (saved.length ? saved : fallback).map((line) => ({ ...line, due: s.dueDate }));
+        }),
     ];
     return { draft: d, lines, dueDate: lines.find((l) => l.due)?.due ?? null };
   });
