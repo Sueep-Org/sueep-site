@@ -43,6 +43,7 @@ import {
   matchesSearchQuery,
   monthLabel,
   monthMatrix,
+  projectsWithoutPlannedAssignments,
   startOfMonth,
   type ScheduleChangeOrder,
   type ScheduleCoDayAssignment,
@@ -4815,9 +4816,6 @@ export function SchedulePlanner({
       selectedTypes.has(calendarSegmentGroup(x.project.segment)),
     );
 
-    // Keep every planned assignment visible even when the project also has
-    // logged work that day. A project-level confirmed chip cannot represent
-    // multiple separately scheduled jobs or their assignment IDs.
     const dayPlanned = dayPlannedRaw
       .map((a) => ({ assignment: a, project: projectById.get(a.projectId) }))
       .filter(
@@ -4828,6 +4826,13 @@ export function SchedulePlanner({
           project: ScheduleProject;
         } => !!x.project,
       );
+    // Each planned assignment is an independently removable/schedulable job.
+    // It replaces the generic logged-work chip for the same project and day,
+    // rather than duplicating that unit in the calendar.
+    dayProjects = projectsWithoutPlannedAssignments(
+      dayProjects,
+      dayPlanned.map(({ assignment }) => assignment),
+    );
 
     // A project's change order(s) hang directly below that
     // project's own chip instead of sitting in a flat, unrelated

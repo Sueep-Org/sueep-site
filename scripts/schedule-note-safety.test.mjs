@@ -55,6 +55,20 @@ function loadProjectDayCrew() {
   return testModule.exports;
 }
 
+function loadSchedule() {
+  const source = read("src/lib/erp/schedule.ts");
+  const js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const testModule = { exports: {} };
+  new Function("require", "module", "exports", js)(
+    () => ({}),
+    testModule,
+    testModule.exports,
+  );
+  return testModule.exports;
+}
+
 test("PM-level schedule roles can save pay and notes while employee access stays restricted", () => {
   const { canAssignSchedule, canSeeFinancials, canEditScheduleNotes, canViewInternalScheduleNotes, canEditPricing } =
     loadErpAuth();
@@ -211,12 +225,39 @@ test("project assignments allow multiple jobs per date without changing stored r
   assert.match(planner, /assignmentId: existing\.id/);
   assert.match(planner, /renderEventPopover\(k, project, assignment\)/);
   assert.match(planner, /const dayPlanned = dayPlannedRaw\s*\.map\(/);
-  assert.doesNotMatch(planner, /dayPlannedRaw\s*\.filter\(\(a\) => !confirmedProjectIds\.has\(a\.projectId\)\)/);
+  assert.match(planner, /projectsWithoutPlannedAssignments\(\s*dayProjects,\s*dayPlanned\.map\(\(\{ assignment \}\) => assignment\)/);
   assert.match(planner, /dayPlannedUngrouped\.map\(\(\{ assignment, project \}\) =>[\s\S]{0,100}renderPlannedChip\(assignment, project\)/);
   assert.match(route, /status: 503/);
   assert.match(route, /The database still enforces one scheduled assignment per project and date/);
   assert.match(modal, /if \(!res\.ok\) throw new Error\(data\.error \|\| "Failed to assign"\)/);
   assert.match(schedulePage, /dayAssignmentRows\.map\([\s\S]*?id: a\.id/);
+});
+
+test("planned assignment chips replace duplicate logged-work chips but preserve all assignment IDs", () => {
+  const { projectsWithoutPlannedAssignments } = loadSchedule();
+  const projects = [
+    { id: "unit-7105", jobTitle: "Unit 7105" },
+    { id: "unit-22307", jobTitle: "Unit 22307" },
+    { id: "unit-5205", jobTitle: "Unit 5205" },
+    { id: "unplanned-unit", jobTitle: "Unit 1001" },
+  ];
+  const assignments = [
+    { id: "assignment-7105-a", projectId: "unit-7105" },
+    { id: "assignment-7105-b", projectId: "unit-7105" },
+    { id: "assignment-22307", projectId: "unit-22307" },
+    { id: "assignment-5205", projectId: "unit-5205" },
+  ];
+
+  assert.deepEqual(
+    projectsWithoutPlannedAssignments(projects, assignments).map((project) => project.id),
+    ["unplanned-unit"],
+  );
+  assert.deepEqual(assignments.map((assignment) => assignment.id), [
+    "assignment-7105-a",
+    "assignment-7105-b",
+    "assignment-22307",
+    "assignment-5205",
+  ]);
 });
 
 test("same-day jobs keep separate crews through edit, move, delete, and conflict checks", () => {

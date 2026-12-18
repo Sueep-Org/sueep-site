@@ -3,6 +3,15 @@
 
 import type { DayCheckIn } from "./subCheckIns";
 
+/** Planned assignment chips represent the project on dates where it also has logged work. */
+export function projectsWithoutPlannedAssignments<T extends { id: string }>(
+  projects: T[],
+  assignments: { projectId: string }[],
+): T[] {
+  const plannedProjectIds = new Set(assignments.map((assignment) => assignment.projectId));
+  return projects.filter((project) => !plannedProjectIds.has(project.id));
+}
+
 // A plain `text.includes(query)` requires the whole typed phrase to appear
 // contiguously and in order, which fails for a very common search pattern:
 // "<project name> <unit number>", where the unit number sits at the end of
