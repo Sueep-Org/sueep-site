@@ -22,12 +22,13 @@ import { DAILY_EMAIL_LIMIT, loadEmailQuota } from "./emailQuota";
 import { centsToDollars } from "./money";
 import { BILLING_METHOD_LABELS, PORTAL_METHODS, type BillingMethod } from "./clientCompanies";
 import { loadBuildingInvoiceDestination, loadProjectInvoiceDestination, withDraftRecipients, type DraftRecipients, type InvoiceDestination } from "./invoiceDestination";
-import { qboGetPdf } from "./qboClient";
+import { qboGet, qboGetPdf } from "./qboClient";
 import { namesByEmail } from "./janitorialQualityChecks";
 import { PORTAL_PICKABLE, isPortalStatus, type PortalStatus } from "./portalStatus";
 import { fetchInvoiceSnapshot } from "@/lib/hubspot/invoiceDrafts";
-import { invoiceEmailSubject, invoiceNumbersMatch, invoiceSenderConfig, matchesInvoiceProviderMessage } from "./invoiceDeliveryChecks";
+import { invoiceEmailSubject, invoiceLinesMatch, invoiceNumbersMatch, invoiceSenderConfig, invoiceTotalMatches, matchesInvoiceProviderMessage, qboInvoiceLinesMatch } from "./invoiceDeliveryChecks";
 import { validateInvoicePdf } from "./invoicePdfValidation";
+import { fetchLineItemsByIds, listAssociatedLineItemIds } from "@/lib/hubspot/invoices";
 
 export type DeliveryPlan =
   | { kind: "EMAIL"; to: string[]; cc: string[] }
@@ -62,6 +63,7 @@ export type InvoiceForDelivery = {
   /** One of these two is set */
   hubspotInvoiceId: string | null;
   qboInvoiceId?: string | null;
+  qboCustomerId?: string | null;
   number: string | null;
   title: string;
   totalCents: number;
@@ -132,6 +134,26 @@ export function invoiceEmailHtml(inv: InvoiceForDelivery, hasPdf: boolean): stri
 async function invoicePdf(inv: InvoiceForDelivery): Promise<{ pdf: Buffer | null; error: string }> {
   if (inv.qboInvoiceId) {
     try {
+      const { Invoice: record } = await qboGet<{
+        Invoice?: {
+          DocNumber?: string;
+          TotalAmt?: number;
+          CustomerRef?: { value?: string | null };
+          Line?: { Description?: string | null; Amount?: number | null; SalesItemLineDetail?: { Qty?: number | null } }[];
+        };
+      }>(`/invoice/${encodeURIComponent(inv.qboInvoiceId)}`);
+      if (!record || !invoiceNumbersMatch(inv.number, record.DocNumber ?? null)) {
+        return { pdf: null, error: "The QuickBooks invoice number does not match the approved invoice. Review the invoice before sending." };
+      }
+      if (inv.qboCustomerId && record.CustomerRef?.value !== inv.qboCustomerId) {
+        return { pdf: null, error: "The QuickBooks invoice customer does not match the approved customer. Review the invoice before sending." };
+      }
+      if (!invoiceTotalMatches(inv.totalCents, record.TotalAmt)) {
+        return { pdf: null, error: "The QuickBooks invoice total does not match the approved total. Review the invoice before sending." };
+      }
+      if (!qboInvoiceLinesMatch(inv.lines, record.Line)) {
+        return { pdf: null, error: "The QuickBooks invoice lines do not match the approved line items. Review the invoice before sending." };
+      }
       const pdf = await qboGetPdf(`/invoice/${encodeURIComponent(inv.qboInvoiceId)}/pdf`);
       const checked = await validateInvoicePdf(pdf);
       return { pdf: checked.pdf, error: checked.error ?? "" };
@@ -145,10 +167,33 @@ async function invoicePdf(inv: InvoiceForDelivery): Promise<{ pdf: Buffer | null
     if (!invoiceNumbersMatch(inv.number, snapshot.number)) {
       return { pdf: null, error: "The HubSpot invoice number does not match the approved invoice. Review the invoice before sending." };
     }
+    if (!invoiceTotalMatches(inv.totalCents, snapshot.totalCents == null ? null : snapshot.totalCents / 100)) {
+      return { pdf: null, error: "The HubSpot invoice total does not match the approved total. Review the invoice before sending." };
+    }
+    const lineIds = await listAssociatedLineItemIds(inv.hubspotInvoiceId);
+    const lineItems = await fetchLineItemsByIds(lineIds);
+    if (
+      !invoiceLinesMatch(
+        inv.lines,
+        lineItems.map((line) => ({
+          name: line.properties.name,
+          description: line.properties.description,
+          amount: line.properties.amount,
+          quantity: line.properties.quantity,
+        })),
+      )
+    ) {
+      return { pdf: null, error: "The HubSpot invoice lines do not match the approved line items. Review the invoice before sending." };
+    }
     return fetchPdf(snapshot.pdfUrl);
   } catch {
     return { pdf: null, error: "Could not verify the HubSpot invoice details. Check HubSpot access and try again." };
   }
+}
+
+/** Fetches the exact provider invoice PDF after validating its saved invoice snapshot. */
+export async function invoicePdfForReview(inv: InvoiceForDelivery): Promise<{ pdf: Buffer | null; error: string }> {
+  return invoicePdf(inv);
 }
 
 /** Emails one invoice if the plan says email; missing PDFs fail closed. */
@@ -284,6 +329,7 @@ export async function deliverApprovedInvoice(inv: InvoiceForDelivery, approverEm
     : planDelivery(dest);
   const base = {
     invoiceNumber: inv.number,
+    qboCustomerId: inv.qboCustomerId ?? null,
     title: inv.title,
     totalCents: inv.totalCents,
     destType: inv.destType,
@@ -350,6 +396,7 @@ export async function emailAgain(deliveryId: string, email: string, lines: Invoi
   const inv: InvoiceForDelivery = {
     hubspotInvoiceId: d.hubspotInvoiceId,
     qboInvoiceId: d.qboInvoiceId,
+    qboCustomerId: d.qboCustomerId,
     number: d.invoiceNumber,
     title: d.title,
     totalCents: d.totalCents,

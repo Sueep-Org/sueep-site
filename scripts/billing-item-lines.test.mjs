@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import ts from "typescript";
 
 const root = new URL("../", import.meta.url);
@@ -15,13 +16,24 @@ function loadChangeOrderStatus() {
   return loaded.exports;
 }
 
-function loadItemInvoiceDrafts({ quickBooks = false } = {}) {
+function loadItemInvoiceDrafts({ quickBooks = false, withUnapprovedTurn = false, withReservedClaim = false } = {}) {
   const projectQueries = [];
   const sovQueries = [];
   const changeOrderQueries = [];
   const excludedQboKeys = new Set();
   const qboDrafts = [];
-  const project = (id, unitNumber, approvedPriceCents, services) => ({
+  const hubspotDrafts = [];
+  const reservedKeys = new Set();
+  const activeClaims = withReservedClaim ? [{
+    sourceItemKey: "TURN:turn-a",
+    status: "RECONCILIATION_REQUIRED",
+    provider: "HUBSPOT",
+    environment: "production",
+    createdAt: new Date("2026-05-10T12:00:00Z"),
+    reason: "Verify the provider invoice before releasing this work.",
+  }] : [];
+  let nextHubspotInvoiceId = 0;
+  const project = (id, unitNumber, approvedPriceCents, services, priceCents = 0) => ({
     id: `project-${id}`,
     jobTitle: `Project ${id}`,
     hubspotDealId: null,
@@ -35,7 +47,7 @@ function loadItemInvoiceDrafts({ quickBooks = false } = {}) {
       unitNumber,
       billingStatus: "NOT_BILLED",
       approvedPriceCents,
-      priceCents: 0,
+      priceCents,
       requestType: "REGULAR",
       bedrooms: 1,
       bathrooms: 1,
@@ -58,6 +70,7 @@ function loadItemInvoiceDrafts({ quickBooks = false } = {}) {
   });
   const firstTurn = project("a", "101", 16_500, { paint: true, clean: true, carpet: true, other: 2_000 });
   const secondTurn = project("b", "202", 5_000, { clean: true });
+  const unapprovedTurn = project("c", "303", null, { clean: true }, 5_000);
   const sovProject = {
     id: "project-sov",
     jobTitle: "Project SOV",
@@ -66,10 +79,19 @@ function loadItemInvoiceDrafts({ quickBooks = false } = {}) {
     turnoverRequest: null,
   };
   const prisma = {
+    $transaction: async (work) => work({
+      turnoverRequest: {
+        findUniqueOrThrow: async ({ where }) => ({ buildingId: "building-1", unitNumber: where.id === "turn-a" ? "101" : "202" }),
+      },
+      hubSpotUnitInvoice: { create: async () => ({}) },
+      hubSpotSovInvoice: { create: async () => ({}) },
+      itemInvoiceDraft: { create: async ({ data }) => ({ id: `item-draft-${data.hubspotInvoiceId}` }) },
+      billableItemClaim: { updateMany: async () => ({ count: 2 }) },
+    }),
     project: {
       findMany: async (query) => {
         projectQueries.push(query);
-        return [firstTurn, secondTurn];
+        return withUnapprovedTurn ? [firstTurn, secondTurn, unapprovedTurn] : [firstTurn, secondTurn];
       },
     },
     projectSOVItem: {
@@ -124,6 +146,18 @@ function loadItemInvoiceDrafts({ quickBooks = false } = {}) {
     },
     "@/lib/pricingSettingsServer": { loadPricingSettings: async () => ({ nextDayPct: 0, turnoverPackage: {} }) },
     "./billingStatus": { normalizeBillingStatus: (value) => value ?? "NOT_BILLED" },
+    "./billableItemClaims": {
+      activeBillableItemClaims: async () => activeClaims,
+      claimBillableItems: async ({ keys }) => {
+        if (keys.some((key) => reservedKeys.has(key))) return { error: "Some selected work is already reserved." };
+        keys.forEach((key) => reservedKeys.add(key));
+        return { batchId: `batch-${reservedKeys.size}` };
+      },
+      updateBillableClaims: async (batchId, status) => {
+        if (status === "RELEASED") reservedKeys.clear();
+        return { batchId };
+      },
+    },
     "./dashboardMoney": { BILLING_DATA_START: "2020-01-01" },
     "./dates": {
       todayEasternKey: (value = new Date()) => value.toISOString().slice(0, 10),
@@ -137,6 +171,7 @@ function loadItemInvoiceDrafts({ quickBooks = false } = {}) {
     },
     "./invoiceDelivery": { deliverApprovedInvoice: async () => "", invoiceLinesFor: async () => ({ lines: [], dueDate: null }) },
     "@/lib/sovSync": { syncProjectBillingFromRequest: async () => {}, syncProjectBillingFromSOV: async () => {}, syncSovPercentDone: async () => {} },
+    "./qboClient": { qboEnvironment: () => "production" },
     "./qboInvoiceDrafts": {
       createItemsDraft: async (group, lines, email) => qboDrafts.push({ group, lines, email }),
       draftsGoToQuickBooks: async () => quickBooks,
@@ -144,15 +179,20 @@ function loadItemInvoiceDrafts({ quickBooks = false } = {}) {
     },
     "@/lib/hubspot/invoiceDrafts": {
       associateDefault: async () => {},
-      createDraftInvoice: async () => "",
+      createDraftInvoice: async () => {
+        const id = `hubspot-${++nextHubspotInvoiceId}`;
+        hubspotDrafts.push(id);
+        return id;
+      },
       deleteDraftInvoice: async () => {},
-      fetchInvoiceSnapshot: async () => ({}),
-      findBillingParties: async () => ({}),
+      fetchInvoiceSnapshot: async () => ({ number: "INV-1", invoiceDate: null, dueDate: null, totalCents: 16_500, balanceDueCents: null, viewUrl: null, pdfUrl: null }),
+      findBillingParties: async () => ({ contactId: null, companyId: null }),
       openInvoice: async () => {},
       replaceInvoiceLines: async () => {},
       setInvoiceDates: async () => {},
       snapshotColumns: () => ({}),
     },
+    "@/lib/prisma": { prisma },
   };
   const js = ts.transpileModule(read("src/lib/erp/itemInvoiceDrafts.ts"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -166,17 +206,63 @@ function loadItemInvoiceDrafts({ quickBooks = false } = {}) {
     loaded,
     loaded.exports,
   );
-  return { ...loaded.exports, projectQueries, sovQueries, changeOrderQueries, excludedQboKeys, qboDrafts };
+  return { ...loaded.exports, projectQueries, sovQueries, changeOrderQueries, excludedQboKeys, qboDrafts, hubspotDrafts, reservedKeys };
 }
 
+test("database claim helper admits only one concurrent reservation for the same source item", async () => {
+  const active = new Set();
+  class KnownRequestError extends Error {
+    constructor(code) { super(code); this.code = code; }
+  }
+  const prisma = {
+    $transaction: async (work) => work({
+      billableItemClaim: {
+        createMany: async ({ data }) => {
+          if (data.some((claim) => active.has(claim.sourceItemKey))) throw new KnownRequestError("P2002");
+          data.forEach((claim) => active.add(claim.sourceItemKey));
+          return { count: data.length };
+        },
+      },
+    }),
+  };
+  const js = ts.transpileModule(read("src/lib/erp/billableItemClaims.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const loaded = { exports: {} };
+  new Function("require", "module", "exports", js)(
+    (id) => {
+      if (id === "@/lib/prisma") return { prisma };
+      if (id === "@prisma/client") return { Prisma: { PrismaClientKnownRequestError: KnownRequestError } };
+      if (id === "node:crypto") return { randomUUID };
+      throw new Error(`Unexpected claim-helper test import: ${id}`);
+    },
+    loaded,
+    loaded.exports,
+  );
+  const input = {
+    keys: ["TURN:turn-a"],
+    environment: "production",
+    provider: "QUICKBOOKS",
+    group: { type: "BUILDING", id: "building-1", name: "J Centra" },
+    createdByEmail: "accounting@example.test",
+  };
+  const results = await Promise.all([
+    loaded.exports.claimBillableItems(input),
+    loaded.exports.claimBillableItems(input),
+  ]);
+  assert.equal(results.filter((result) => "batchId" in result).length, 1);
+  assert.equal(results.filter((result) => "error" in result).length, 1);
+  assert.equal(active.size, 1);
+});
+
 test("Ready-to-bill keeps separate service, SOV, Change Order, unit, date, and duplicate protections", async () => {
-  const { loadBillableGroups, itemLines, itemLineDescription, projectQueries, sovQueries, changeOrderQueries } = loadItemInvoiceDrafts();
+  const { loadBillableGroups, itemLines, itemLineDescription, projectQueries, sovQueries, changeOrderQueries } = loadItemInvoiceDrafts({ withUnapprovedTurn: true });
   const groups = await loadBillableGroups();
   const building = groups.find((group) => group.type === "BUILDING");
   const project = groups.find((group) => group.type === "PROJECT");
 
   assert.ok(building);
-  assert.deepEqual(building.items.map((item) => item.key), ["TURN:turn-a", "TURN:turn-b"]);
+  assert.deepEqual(building.items.map((item) => item.key), ["TURN:turn-a", "TURN:turn-b", "TURN:turn-c"]);
   const turnA = building.items[0];
   const turnB = building.items[1];
   assert.deepEqual(itemLines(turnA, turnA.cents), [
@@ -189,6 +275,9 @@ test("Ready-to-bill keeps separate service, SOV, Change Order, unit, date, and d
   assert.equal(itemLineDescription(turnA), "J Centra - Unit 101 · Work date 2026-05-04");
   assert.equal(itemLineDescription(turnB), "J Centra - Unit 202 · Work date 2026-05-04");
   assert.throws(() => itemLines(turnA, turnA.cents - 1), /saved approved total/);
+  const unapproved = building.items.find((item) => item.key === "TURN:turn-c");
+  assert.match(unapproved.billingIssue, /No approved billable amount/);
+  assert.throws(() => itemLines(unapproved, unapproved.cents), /calculated price is not used/);
   assert.deepEqual(project.items.map((item) => item.key), ["SOV:sov-1", "CO:co-1"]);
   assert.deepEqual(itemLines(project.items[0], project.items[0].cents), [{ name: "SOV demolition", amountCents: 42_500 }]);
   assert.deepEqual(itemLines(project.items[1], project.items[1].cents), [{ name: "Approved additional work", amountCents: 12_300 }]);
@@ -198,12 +287,22 @@ test("Ready-to-bill keeps separate service, SOV, Change Order, unit, date, and d
   assert.deepEqual(sovQueries[0].where.hubspotSovInvoices, { none: { status: { not: "voided" } } });
 });
 
-test("an item already in a QuickBooks draft is not exposed as ready to bill", async () => {
+test("an item already in a QuickBooks draft remains visible with a billing blocker", async () => {
   const billing = loadItemInvoiceDrafts();
   billing.excludedQboKeys.add("TURN:turn-a");
   const groups = await billing.loadBillableGroups();
-  assert.equal(groups.flatMap((group) => group.items).some((item) => item.key === "TURN:turn-a"), false);
+  const item = groups.flatMap((group) => group.items).find((candidate) => candidate.key === "TURN:turn-a");
+  assert.match(item.billingIssue, /already present on a QuickBooks draft/);
   assert.equal(groups.flatMap((group) => group.items).some((item) => item.key === "TURN:turn-b"), true);
+});
+
+test("active invoice claims are visible as billing blockers", async () => {
+  const billing = loadItemInvoiceDrafts({ withReservedClaim: true });
+  const groups = await billing.loadBillableGroups();
+  const item = groups.flatMap((group) => group.items).find((candidate) => candidate.key === "TURN:turn-a");
+  assert.match(item.billingIssue, /Verify the provider invoice/);
+  assert.match(read("prisma/migrations/20261221090000_billable_item_claims/migration.sql"), /CREATE UNIQUE INDEX "BillableItemClaim_one_active_per_source_key_environment"/);
+  assert.match(read("prisma/migrations/20261221090000_billable_item_claims/migration.sql"), /'CLAIMED', 'DRAFT', 'RECONCILIATION_REQUIRED'/);
 });
 
 test("QuickBooks drafts retain separate service lines, unit descriptions, and service dates", async () => {
@@ -234,6 +333,40 @@ test("QuickBooks drafts retain separate service lines, unit descriptions, and se
     { name: "SOV demolition", amountCents: 42_500 },
     { name: "Approved additional work", amountCents: 12_300 },
   ]);
+});
+
+test("simultaneous draft requests for the same work create only one QuickBooks draft", async () => {
+  const billing = loadItemInvoiceDrafts({ quickBooks: true });
+  const groups = await billing.loadBillableGroups();
+  const building = groups.find((group) => group.type === "BUILDING");
+  const picks = building.items.map((item) => ({ key: item.key, amountCents: item.cents }));
+
+  const [first, second] = await Promise.all([
+    billing.draftItems(picks, "first@example.test"),
+    billing.draftItems(picks, "second@example.test"),
+  ]);
+
+  assert.equal(billing.qboDrafts.length, 1);
+  assert.equal([first, second].flat().filter((result) => result.ok).length, 1);
+  assert.equal([first, second].flat().filter((result) => !result.ok).length, 1);
+  assert.equal(billing.reservedKeys.size, picks.length);
+});
+
+test("simultaneous HubSpot draft requests reserve source work before provider invoice creation", async () => {
+  const billing = loadItemInvoiceDrafts();
+  const groups = await billing.loadBillableGroups();
+  const building = groups.find((group) => group.type === "BUILDING");
+  const picks = building.items.map((item) => ({ key: item.key, amountCents: item.cents }));
+
+  const [first, second] = await Promise.all([
+    billing.draftItems(picks, "first@example.test"),
+    billing.draftItems(picks, "second@example.test"),
+  ]);
+
+  assert.equal(billing.hubspotDrafts.length, 1);
+  assert.equal([first, second].flat().filter((result) => result.ok).length, 1);
+  assert.equal([first, second].flat().filter((result) => !result.ok).length, 1);
+  assert.equal(billing.reservedKeys.size, picks.length);
 });
 
 test("change orders cannot be completed or billed before approval", () => {

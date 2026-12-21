@@ -14,7 +14,8 @@ export function SendingInvoices() {
       <H2>What happens on Approve</H2>
       <P>
         It depends on the billing method of the client company, or of the building or job when it has its own. The draft
-        says which before you approve, under <strong>On Approve</strong>.
+        says which before you approve, under <strong>On Approve</strong>. Before approval, use{" "}
+        <strong>Prepare invoice PDF for review</strong>, then inspect the verified provider PDF shown on the draft.
       </P>
       <Table>
         <THead>
@@ -72,8 +73,8 @@ export function SendingInvoices() {
         </LI>
       </UL>
       <P>
-        To see exactly what the client will get before approving, use <strong>Email me a preview</strong> in the draft&apos;s
-        ... menu.
+        The provider PDF is verified against the invoice number, customer, line items and total before approval, and checked
+        again before delivery.
       </P>
 
       <H2>Who the invoice is emailed to</H2>

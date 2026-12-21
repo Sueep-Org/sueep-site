@@ -6,8 +6,9 @@
  * contract per month, the base amount as line 1 and each extra as its own
  * line. It is linked to the month right away (HubSpotContractInvoice), so
  * the deal invoice sync leaves it alone. Someone with canApproveInvoices
- * reviews it on Ready to Send, then approves (opens it in HubSpot, which
- * sends it to QuickBooks, and marks the month BILLED) or discards it.
+ * reviews the provider PDF on Ready to Send, then approves (which marks the
+ * month BILLED) or discards it. PDF preparation opens the HubSpot invoice and
+ * syncs it to QuickBooks without emailing the customer.
  *
  * Never two drafts for one month: a month is skipped once it has any linked
  * invoice, isn't NOT_BILLED, or its draft was discarded. A short claim on
@@ -20,13 +21,14 @@ import { loadAlertSettings } from "@/lib/erp/alertSettingsServer";
 import { todayEasternKey, utcDateKey } from "./dates";
 import { addDaysKey } from "./manualHoursRepeat";
 import { loadBuildingInvoiceDestination, periodRecipients } from "./invoiceDestination";
-import { deliverApprovedInvoice } from "./invoiceDelivery";
+import { deliverApprovedInvoice, invoicePdfForReview } from "./invoiceDelivery";
 import {
   associateDefault,
   createDraftInvoice,
   deleteDraftInvoice,
   fetchInvoiceSnapshot,
   findBillingParties,
+  invoiceCustomerMatchesDeal as invoiceDraftCustomerMatchesDeal,
   openInvoice,
   replaceInvoiceLines,
   snapshotColumns,
@@ -216,7 +218,7 @@ export async function draftDueJanitorialInvoices(onlyContractId?: string): Promi
 /** The month's waiting HubSpot draft. Drafts are HubSpot invoices until the switch to QuickBooks. */
 async function draftLink(periodId: string) {
   const p = await loadPeriod(periodId);
-  const link = p?.hubspotInvoices.find((i) => i.draftedByErp && i.status === "draft");
+  const link = p?.hubspotInvoices.find((i) => i.draftedByErp && !i.approvedAt && (i.status === "draft" || i.status === "open"));
   const hubspotInvoiceId = link?.hubspotInvoiceId;
   return p && link && hubspotInvoiceId ? { p, link: { ...link, hubspotInvoiceId } } : null;
 }
@@ -226,6 +228,7 @@ export async function refreshDraft(periodId: string): Promise<{ ok: true } | { e
   const found = await draftLink(periodId);
   if (!found) return { error: "This month has no draft waiting." };
   const { p, link } = found;
+  if (link.status !== "draft" || link.pdfPreparationStartedAt) return { error: "The provider invoice is open or being prepared for accounting review and can no longer be edited here." };
   try {
     const lines = draftLines(labelFor(p), p);
     const invoiceDateKey = billingDateKey(p.periodStart, p.recurringContract.billingDayOfMonth);
@@ -246,7 +249,9 @@ export async function editDraft(
   periodId: string,
   input: { amountCents: number; charges: { description: string; amountCents: number }[] },
 ): Promise<{ ok: true } | { error: string }> {
-  if (!(await draftLink(periodId))) return { error: "This month has no draft waiting." };
+  const found = await draftLink(periodId);
+  if (!found) return { error: "This month has no draft waiting." };
+  if (found.link.status !== "draft" || found.link.pdfPreparationStartedAt) return { error: "The provider invoice is open or being prepared for accounting review and can no longer be edited here." };
   await prisma.$transaction([
     prisma.recurringContractPeriod.update({ where: { id: periodId }, data: { amountCents: input.amountCents } }),
     prisma.recurringContractCharge.deleteMany({ where: { periodId } }),
@@ -255,21 +260,111 @@ export async function editDraft(
   return refreshDraft(periodId);
 }
 
-/** Opens the draft in HubSpot (sends it to QuickBooks), marks the month BILLED, then delivers it (invoiceDelivery.ts). */
-export async function approveDraft(periodId: string, email: string): Promise<{ ok: true; number: string | null; delivery: string } | { error: string }> {
-  const refreshed = await refreshDraft(periodId);
-  if ("error" in refreshed) return refreshed;
+export async function prepareMonthDraft(periodId: string): Promise<{ ok: true; number: string; pdfUrl: string } | { error: string }> {
   const found = await draftLink(periodId);
   if (!found) return { error: "This month has no draft waiting." };
+  const { p, link } = found;
   try {
-    await openInvoice(found.link.hubspotInvoiceId);
+    const dealId = p.recurringContract.building.hubspotDealId;
+    if (!dealId || !(await invoiceDraftCustomerMatchesDeal(link.hubspotInvoiceId, dealId))) {
+      return { error: "The HubSpot invoice customer does not match the source contract. Correct the customer association before approval." };
+    }
+    if (link.status === "draft") {
+      if (!link.pdfPreparationStartedAt) {
+        const refreshed = await refreshDraft(periodId);
+        if ("error" in refreshed) return refreshed;
+        await prisma.hubSpotContractInvoice.update({ where: { id: link.id }, data: { pdfPreparationStartedAt: new Date() } });
+      }
+      await openInvoice(link.hubspotInvoiceId);
+    }
+    const snap = await fetchInvoiceSnapshot(link.hubspotInvoiceId);
+    const lines = draftLines(labelFor(p), p);
+    const totalCents = linesTotal(lines);
+    if (!snap.number || snap.status !== "open" || snap.totalCents !== totalCents) {
+      return { error: "The opened HubSpot invoice number, status, or total does not match the approved draft." };
+    }
+    const checked = await invoicePdfForReview({
+      hubspotInvoiceId: link.hubspotInvoiceId,
+      number: snap.number,
+      title: monthlyContractTitle(p.recurringContract.building.name, p.periodStart),
+      totalCents,
+      dueDate: snap.dueDate,
+      viewUrl: snap.viewUrl,
+      pdfUrl: snap.pdfUrl,
+      lines,
+      destType: "BUILDING",
+      destId: p.recurringContract.buildingId,
+      link: "",
+    });
+    if (!checked.pdf) return { error: `Approval is blocked: ${checked.error}` };
+    await prisma.hubSpotContractInvoice.update({ where: { id: link.id }, data: { ...snapshotColumns(snap), pdfVerifiedAt: new Date() } });
+    return { ok: true, number: snap.number, pdfUrl: `/api/erp/invoice-drafts/review-pdf?kind=month&rowId=${encodeURIComponent(periodId)}` };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export async function monthDraftReviewPdf(periodId: string): Promise<{ pdf: Buffer; number: string } | { error: string }> {
+  const found = await draftLink(periodId);
+  if (!found || found.link.status !== "open" || !found.link.pdfVerifiedAt) return { error: "Prepare the invoice PDF before opening it." };
+  const { p, link } = found;
+  const dealId = p.recurringContract.building.hubspotDealId;
+  if (!dealId || !(await invoiceDraftCustomerMatchesDeal(link.hubspotInvoiceId, dealId))) return { error: "The HubSpot invoice customer no longer matches the source contract." };
+  const snap = await fetchInvoiceSnapshot(link.hubspotInvoiceId);
+  const lines = draftLines(labelFor(p), p);
+  const totalCents = linesTotal(lines);
+  if (snap.number !== link.invoiceNumber || snap.status !== "open" || snap.totalCents !== totalCents) return { error: "The provider invoice changed after PDF review. Prepare it again." };
+  const checked = await invoicePdfForReview({
+    hubspotInvoiceId: link.hubspotInvoiceId,
+    number: snap.number,
+    title: monthlyContractTitle(p.recurringContract.building.name, p.periodStart),
+    totalCents,
+    dueDate: snap.dueDate,
+    viewUrl: snap.viewUrl,
+    pdfUrl: snap.pdfUrl,
+    lines,
+    destType: "BUILDING",
+    destId: p.recurringContract.buildingId,
+    link: "",
+  });
+  return checked.pdf ? { pdf: checked.pdf, number: snap.number! } : { error: checked.error };
+}
+
+/** Marks the month BILLED after a verified PDF is reviewed, then delivers it. */
+export async function approveDraft(periodId: string, email: string): Promise<{ ok: true; number: string | null; delivery: string } | { error: string }> {
+  const found = await draftLink(periodId);
+  if (!found) return { error: "This month has no draft waiting." };
+  if (found.link.status !== "open" || !found.link.pdfVerifiedAt) return { error: "Prepare and review the verified invoice PDF before approving." };
+  try {
     const snap = await fetchInvoiceSnapshot(found.link.hubspotInvoiceId);
+    const { p } = found;
+    const lines = draftLines(labelFor(p), p);
+    const totalCents = linesTotal(lines);
+    const dealId = p.recurringContract.building.hubspotDealId;
+    if (!dealId || !(await invoiceDraftCustomerMatchesDeal(found.link.hubspotInvoiceId, dealId))) {
+      return { error: "The HubSpot invoice customer no longer matches the source contract." };
+    }
+    if (snap.number !== found.link.invoiceNumber || snap.status !== "open" || snap.totalCents !== totalCents) {
+      return { error: "The provider invoice changed after PDF review. Prepare and review it again before approval." };
+    }
+    const checked = await invoicePdfForReview({
+      hubspotInvoiceId: found.link.hubspotInvoiceId,
+      number: snap.number,
+      title: monthlyContractTitle(p.recurringContract.building.name, p.periodStart),
+      totalCents,
+      dueDate: snap.dueDate,
+      viewUrl: snap.viewUrl,
+      pdfUrl: snap.pdfUrl,
+      lines,
+      destType: "BUILDING",
+      destId: p.recurringContract.buildingId,
+      link: "",
+    });
+    if (!checked.pdf) return { error: `Approval is blocked: ${checked.error}` };
     await prisma.$transaction([
       prisma.hubSpotContractInvoice.update({ where: { id: found.link.id }, data: { ...snapshotColumns(snap), approvedAt: new Date(), approvedByEmail: email } }),
       prisma.recurringContractPeriod.updateMany({ where: { id: periodId, billingStatus: "NOT_BILLED" }, data: { billingStatus: "BILLED", draftError: null, draftErrorAt: null } }),
     ]);
-    const { p } = found;
-    const lines = draftLines(labelFor(p), p);
     const delivery = await deliverApprovedInvoice(
       {
         recipients: periodRecipients(p),
@@ -297,6 +392,7 @@ export async function approveDraft(periodId: string, email: string): Promise<{ o
 export async function discardDraft(periodId: string, email: string): Promise<{ ok: true } | { error: string }> {
   const found = await draftLink(periodId);
   if (!found) return { error: "This month has no draft waiting." };
+  if (found.link.status !== "draft" || found.link.pdfPreparationStartedAt) return { error: "The provider invoice is open or being prepared. Verify it is voided or deleted before releasing this month." };
   try {
     await deleteDraftInvoice(found.link.hubspotInvoiceId);
   } catch (e) {

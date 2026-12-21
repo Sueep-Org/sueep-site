@@ -137,6 +137,14 @@ export async function fetchInvoiceSnapshot(invoiceId: string): Promise<InvoiceSn
   };
 }
 
+export async function invoiceCustomerMatchesDeal(invoiceId: string, dealId: string): Promise<boolean> {
+  const [invoiceCompanies, dealCompanies] = await Promise.all([
+    listAssociatedObjectIds("invoices", invoiceId, "companies"),
+    listAssociatedObjectIds("deals", dealId, "companies"),
+  ]);
+  return invoiceCompanies.length > 0 && invoiceCompanies.some((id) => dealCompanies.includes(id));
+}
+
 /**
  * Who the invoice is addressed to: the contact and company on the deal's
  * newest invoice, so a draft goes to the same billing person as last time.

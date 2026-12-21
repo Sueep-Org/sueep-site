@@ -45,6 +45,8 @@ export type DraftRow = MonthRow & {
   sendTo: string | null;
   /** What happens on Approve, e.g. "Emails it to ap@udr.com." */
   deliveryPlan: string;
+  invoiceSender: string | null;
+  invoiceSenderIssue: string | null;
   /** Null when the invoice isn't emailed (a portal or Other) */
   recipients: DraftRecipientsRow | null;
   /** Client company's payment terms. Null means the due date can be set on the draft. */
@@ -55,6 +57,12 @@ export type DraftRow = MonthRow & {
   href: string | null;
   /** Why Approve can't run yet, e.g. no client company */
   blocked: string | null;
+  /** Existing QuickBooks invoice created before reconciliation stopped approval. */
+  reconciliationRequired?: boolean;
+  reconciliationHasProviderInvoice?: boolean;
+  invoiceUrl?: string;
+  pdfReviewReady: boolean;
+  providerInvoiceExists: boolean;
   /** Janitorial months can change their amount and extras */
   canEdit: boolean;
   /** QuickBooks picked-work drafts: their lines, each tied to a unit or job (Edit lines) */
@@ -123,7 +131,24 @@ export type BillableGroupRow = {
   client: string | null;
   method: string | null;
   sendTo: string | null;
+  sendToSource: string | null;
   items: BillableItemRow[];
+};
+
+export type BillableClaimRow = {
+  batchId: string;
+  sourceItemKey: string;
+  status: string;
+  provider: string;
+  environment: string;
+  createdAt: string;
+  reason: string | null;
+  groupType: string;
+  groupId: string;
+  title: string;
+  hubspotInvoiceId: string | null;
+  qboInvoiceId: string | null;
+  qboInvoiceDraftId: string | null;
 };
 
 /** API base for a draft row: janitorial months, picked items and QuickBooks drafts live in different places. */
@@ -133,7 +158,7 @@ function draftUrl(d: DraftRow): string {
 }
 
 /** A draft with a blocker (e.g. no client company) can't be approved; the blocker is its hover text. */
-const canApprove = (d: DraftRow) => !d.blocked;
+const canApprove = (d: DraftRow) => !d.blocked && d.pdfReviewReady;
 
 type Tab = "approve" | "bill" | "sending";
 const TABS: Tab[] = ["approve", "bill", "sending"];
@@ -161,6 +186,8 @@ export function ReadyToSend({
   drafts,
   deliveries,
   billable,
+  claims,
+  canRecoverClaims,
   failed,
   discarded,
   qbo,
@@ -168,6 +195,8 @@ export function ReadyToSend({
   drafts: DraftRow[];
   deliveries: DeliveryRow[];
   billable: BillableGroupRow[];
+  claims: BillableClaimRow[];
+  canRecoverClaims: boolean;
   failed: MonthRow[];
   discarded: MonthRow[];
   qbo: QboDraftsInfo;
@@ -262,6 +291,29 @@ export function ReadyToSend({
     });
   }
 
+  async function reconcileQboDraft(draft: DraftRow) {
+    const hasInvoice = !!draft.reconciliationHasProviderInvoice;
+    const ok = await confirm({
+      title: hasInvoice ? "Confirm the QuickBooks invoice is voided or deleted?" : "Confirm no QuickBooks invoice exists?",
+      message: hasInvoice
+        ? "Open the linked QuickBooks invoice, verify that it has been voided or deleted, and only then release this work for rebilling."
+        : "Search QuickBooks using the invoice number and verify that no invoice was created, or that any created invoice was voided/deleted. Do not release unresolved provider outcomes.",
+      confirmLabel: "Record reconciliation",
+      danger: true,
+    });
+    if (!ok) return;
+    await run(`reconcile-${draft.rowId}`, async () => {
+      const { ok: success, data } = await call(`/api/erp/qbo-drafts/${draft.rowId}/reconcile`, "POST", {
+        disposition: hasInvoice ? "VOIDED_OR_DELETED" : "NEVER_CREATED",
+        reason: hasInvoice
+          ? "Accounting verified the QuickBooks invoice was voided or deleted before releasing the source work."
+          : "Accounting searched QuickBooks and verified no invoice exists for this draft before releasing the source work.",
+      });
+      if (!success) return toast(String(data.error ?? "Could not reconcile the QuickBooks draft."));
+      toast("Reconciliation recorded. The source work is available for billing again.");
+    });
+  }
+
   async function discard(r: DraftRow) {
     const ok = await confirm({
       title: `Discard ${r.building}, ${r.month}?`,
@@ -285,6 +337,15 @@ export function ReadyToSend({
     await run(`preview-${r.rowId}`, async () => {
       const { ok, data } = await call("/api/erp/invoice-drafts/preview", "POST", { kind: r.kind, rowId: r.rowId });
       toast(ok ? `Preview sent to ${String(data.to ?? "you")}. Nothing was approved.` : String(data.error ?? "Could not send the preview."));
+    });
+  }
+
+  async function preparePdf(r: DraftRow) {
+    await run(`prepare-pdf-${r.rowId}`, async () => {
+      const { ok, data } = await call("/api/erp/invoice-drafts/prepare", "POST", { kind: r.kind, rowId: r.rowId });
+      if (!ok) return toast(String(data.error ?? "Could not prepare the invoice PDF."));
+      toast(`Verified PDF prepared for ${String(data.number ?? r.building)}. Review it before approving.`);
+      setExpanded(r.rowId);
     });
   }
 
@@ -329,10 +390,10 @@ export function ReadyToSend({
             align="right"
             text={
               qbo.environment === "sandbox"
-                ? "Local dev. QuickBooks drafts here are tests: Approve makes the invoice in Intuit's test company, emails only you a copy, and changes nothing real."
+                ? "Local dev. Prepare makes the invoice in Intuit's test company for PDF review. Approve emails only you a copy and changes nothing real."
                 : qbo.on
-                  ? "Approve creates the invoice in QuickBooks, marks the work Billed and sends it to the client. An Admin can switch to HubSpot as a backup on the QuickBooks page."
-                  : "Backup mode: Approve opens the invoice in HubSpot, and HubSpot copies it into QuickBooks only while its invoice sync is on. An Admin switches back to QuickBooks on the QuickBooks page."
+                  ? "Prepare creates the QuickBooks invoice for PDF review. Approve rechecks it, marks the work Billed and sends it to the client. An Admin can switch to HubSpot as a backup on the QuickBooks page."
+                  : "Backup mode: Prepare opens the invoice in HubSpot for PDF review; HubSpot copies it into QuickBooks only while its invoice sync is on. Approve rechecks the PDF, marks the work Billed and sends it."
             }
           />
         </span>
@@ -422,11 +483,16 @@ export function ReadyToSend({
                         disabled={busy !== null}
                         items={[
                           ...(d.href ? [{ label: "Open page", href: d.href }] : []),
-                          { label: "Email me a preview", onClick: () => void preview(d) },
-                          ...(d.canEdit ? [{ label: "Edit amounts", onClick: () => setEditing(d) }] : []),
-                          ...(d.editLines ? [{ label: "Edit lines", onClick: () => setEditingLines(d) }] : []),
-                          ...(d.recipients ? [{ label: "Edit recipients", onClick: () => setEditingRecipients(d) }] : []),
-                          { label: "Discard", onClick: () => void discard(d), danger: true },
+                          ...(d.invoiceUrl ? [{ label: "Open QuickBooks invoice", href: d.invoiceUrl, external: true }] : []),
+                          ...(!d.pdfReviewReady && !d.reconciliationRequired ? [{ label: "Prepare invoice PDF for review", onClick: () => void preparePdf(d) }] : []),
+                          ...(d.kind === "qbo" && (d.invoiceUrl || d.reconciliationRequired)
+                            ? [{ label: d.reconciliationHasProviderInvoice ? "Confirm invoice voided/deleted and release work" : "Confirm no invoice exists and release work", onClick: () => void reconcileQboDraft(d), danger: true }]
+                            : []),
+                          ...(!d.reconciliationRequired ? [{ label: "Email me a preview", onClick: () => void preview(d) }] : []),
+                          ...(!d.reconciliationRequired && d.canEdit ? [{ label: "Edit amounts", onClick: () => setEditing(d) }] : []),
+                          ...(!d.reconciliationRequired && !d.providerInvoiceExists && d.editLines ? [{ label: "Edit lines", onClick: () => setEditingLines(d) }] : []),
+                          ...(!d.reconciliationRequired && !d.providerInvoiceExists && d.recipients ? [{ label: "Edit recipients", onClick: () => setEditingRecipients(d) }] : []),
+                          ...(!d.reconciliationRequired && !d.providerInvoiceExists ? [{ label: "Discard", onClick: () => void discard(d), danger: true }] : []),
                         ]}
                       />
                     </div>
@@ -447,9 +513,12 @@ export function ReadyToSend({
                         </table>
                         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">
                           <span>Invoice date {fmtDay(d.invoiceDateKey)}</span>
-                          {d.paymentTermsDays != null ? <span>Due {fmtDay(d.dueDate)} (Net {d.paymentTermsDays})</span> : <DueDateInput draft={d} />}
+                          {d.paymentTermsDays != null ? <span>Due {fmtDay(d.dueDate)} (Net {d.paymentTermsDays})</span> : d.providerInvoiceExists ? <span>Due {fmtDay(d.dueDate)}</span> : <DueDateInput draft={d} />}
                           {d.method && <span>{d.method}</span>}
                           {!d.recipients && d.sendTo && <span>{d.sendTo}</span>}
+                          <span>Sender {d.invoiceSender ?? "Not configured"}</span>
+                          {d.invoiceSenderIssue && <span className="text-red-700">{d.invoiceSenderIssue}</span>}
+                          <span>PDF {d.pdfReviewReady ? "verified; review below before approval" : "not yet prepared"}</span>
                         </div>
                         {d.recipients && (
                           <div className="flex items-start gap-2 text-xs text-gray-600">
@@ -466,13 +535,39 @@ export function ReadyToSend({
                               )}
                               {d.recipients.from && <p className="text-gray-400">{d.recipients.from}</p>}
                             </div>
-                            <button type="button" onClick={() => setEditingRecipients(d)} className="shrink-0 font-medium text-pink-600 hover:text-pink-700">
+                            {!d.providerInvoiceExists && <button type="button" onClick={() => setEditingRecipients(d)} className="shrink-0 font-medium text-pink-600 hover:text-pink-700">
                               Edit
-                            </button>
+                            </button>}
                           </div>
                         )}
                         <p className="text-xs text-gray-600">On Approve: {d.deliveryPlan}</p>
                         {warning && <p className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">{warning}</p>}
+                        {!d.pdfReviewReady && !d.reconciliationRequired && (
+                          <Button size="xs" variant="secondary" disabled={busy !== null} onClick={() => void preparePdf(d)}>
+                            {busy === `prepare-pdf-${d.rowId}` ? "Preparing verified PDF…" : "Prepare invoice PDF for review"}
+                          </Button>
+                        )}
+                        {d.pdfReviewReady && (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="font-medium text-gray-900">Verified provider invoice PDF</p>
+                              <a
+                                href={`/api/erp/invoice-drafts/review-pdf?kind=${d.kind}&rowId=${encodeURIComponent(d.rowId)}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-xs font-medium text-pink-600 hover:text-pink-700"
+                              >
+                                Open PDF
+                              </a>
+                            </div>
+                            <iframe
+                              title={`Invoice PDF for ${d.building}`}
+                              src={`/api/erp/invoice-drafts/review-pdf?kind=${d.kind}&rowId=${encodeURIComponent(d.rowId)}`}
+                              className="h-[min(75vh,800px)] w-full rounded border border-gray-300 bg-white"
+                            />
+                            <p className="text-xs text-gray-600">Approval rechecks this provider invoice and PDF before it can be marked billed or sent.</p>
+                          </div>
+                        )}
                       </div>
                     )}
                   </li>
@@ -525,7 +620,12 @@ export function ReadyToSend({
         </section>
       )}
 
-      {tab === "bill" && <ReadyToBill groups={billable} pick={pick} />}
+      {tab === "bill" && (
+        <>
+          <BillableClaimRecovery claims={claims} canRecover={canRecoverClaims} />
+          <ReadyToBill groups={billable} pick={pick} />
+        </>
+      )}
 
       {tab === "sending" && <NeedsSending rows={deliveries} />}
 
@@ -894,6 +994,103 @@ function EditRecipients({ draft, onClose }: { draft: DraftRow; onClose: () => vo
 }
 
 /** Finished, unbilled work with no invoice yet. Tick items and draft: one invoice per building or job. */
+function BillableClaimRecovery({ claims, canRecover }: { claims: BillableClaimRow[]; canRecover: boolean }) {
+  const router = useRouter();
+  const toast = useToast();
+  const [batchId, setBatchId] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!claims.length) return null;
+
+  const batches = [...new Map(claims.map((claim) => [claim.batchId, claim])).values()];
+  async function release(batch: BillableClaimRow) {
+    const externalInvoiceExists = claims.some((claim) =>
+      claim.batchId === batch.batchId && (claim.hubspotInvoiceId || claim.qboInvoiceId),
+    );
+    setBusy(true);
+    try {
+      const { ok, data } = await call(`/api/erp/billable-item-claims/${encodeURIComponent(batch.batchId)}`, "POST", {
+        disposition: externalInvoiceExists ? "VOIDED_OR_DELETED" : "NEVER_CREATED",
+        reason,
+      });
+      if (!ok) {
+        toast(String(data.error ?? "Could not release the reservation."));
+        return;
+      }
+      toast("Reservation released. The work can be drafted again.");
+      setBatchId(null);
+      setReason("");
+      router.refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4">
+      <h2 className="font-semibold text-amber-950">Reserved work needs review</h2>
+      <p className="text-sm text-amber-900">
+        These reservations prevent duplicate invoices. Do not release one until you have checked the indicated provider and confirmed the invoice was never created or was voided/deleted.
+      </p>
+      <ul className="divide-y divide-amber-200 rounded border border-amber-200 bg-white">
+        {batches.map((claim) => {
+          const batchClaims = claims.filter((item) => item.batchId === claim.batchId);
+          const externalInvoiceExists = batchClaims.some((item) => item.hubspotInvoiceId || item.qboInvoiceId);
+          return (
+            <li key={claim.batchId} className="space-y-2 px-3 py-2 text-sm">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-medium text-gray-900">{claim.title}</span>
+                <span className="text-gray-600">{claim.provider} ({claim.environment}) · {claim.status}</span>
+                <span className="text-xs text-gray-500">Since {new Date(claim.createdAt).toLocaleString()}</span>
+              </div>
+              <div className="space-y-1 text-xs text-gray-600">
+                {batchClaims.map((item) => (
+                  <p key={item.sourceItemKey}>
+                    {item.sourceItemKey}
+                    {item.hubspotInvoiceId ? ` · HubSpot invoice ${item.hubspotInvoiceId}` : ""}
+                    {item.qboInvoiceId ? ` · QuickBooks invoice ${item.qboInvoiceId}` : ""}
+                    {item.qboInvoiceDraftId ? ` · QuickBooks draft ${item.qboInvoiceDraftId}` : ""}
+                    {item.reason ? ` · ${item.reason}` : ""}
+                  </p>
+                ))}
+              </div>
+              {canRecover && claim.status !== "DRAFT" && !batchClaims.some((item) => item.status === "DRAFT" || item.qboInvoiceDraftId) && (
+                batchId === claim.batchId ? (
+                  <div className="space-y-2 rounded bg-amber-50 p-3">
+                    <label className="block text-xs font-medium text-gray-800" htmlFor={`claim-reason-${claim.batchId}`}>
+                      Record what you verified in {claim.provider}
+                    </label>
+                    <textarea
+                      id={`claim-reason-${claim.batchId}`}
+                      className="w-full rounded border border-gray-300 p-2 text-sm"
+                      rows={2}
+                      value={reason}
+                      onChange={(event) => setReason(event.target.value)}
+                      placeholder="For example: searched recent invoices and confirmed no invoice was created."
+                    />
+                    <div className="flex gap-2">
+                      <Button size="xs" disabled={busy || reason.trim().length < 12} onClick={() => void release(claim)}>
+                        {externalInvoiceExists ? "Confirm voided/deleted and release" : "Confirm no invoice and release"}
+                      </Button>
+                      <Button size="xs" variant="secondary" disabled={busy} onClick={() => { setBatchId(null); setReason(""); }}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button size="xs" variant="secondary" disabled={!canRecover || busy} onClick={() => { setBatchId(claim.batchId); setReason(""); }}>
+                    Reconcile reservation
+                  </Button>
+                )
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 function ReadyToBill({ groups, pick }: { groups: BillableGroupRow[]; /** Item key to tick on arrival, from Project Billing */ pick: string | null }) {
   const router = useRouter();
   const toast = useToast();
@@ -985,8 +1182,13 @@ function ReadyToBill({ groups, pick }: { groups: BillableGroupRow[]; /** Item ke
                   {g.name}
                   <span className="text-xs font-normal text-gray-500">{g.type === "BUILDING" ? "Building" : "Job"}</span>
                 </label>
-                <span className="text-xs text-gray-500" title={g.blocker ? undefined : [g.method, g.sendTo].filter(Boolean).join(" · ") || undefined}>
-                  {g.blocker ? <span className="text-red-700">{g.blocker}</span> : (g.client ?? "No client company")}
+                <span className="text-right text-xs text-gray-500" title={g.blocker ? undefined : [g.method, g.sendTo, g.sendToSource].filter(Boolean).join(" · ") || undefined}>
+                  {g.blocker ? <span className="text-red-700">{g.blocker}</span> : (
+                    <>
+                      <span className="block">{g.client ?? "No client company"}</span>
+                      <span className="block">{g.sendTo ?? "No recipient configured"}{g.sendToSource ? ` · ${g.sendToSource}` : ""}</span>
+                    </>
+                  )}
                 </span>
               </div>
               <table className="w-full text-sm">

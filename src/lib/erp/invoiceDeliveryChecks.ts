@@ -24,6 +24,48 @@ export function invoiceNumbersMatch(expected: string | null, actual: string | nu
   return !!expected?.trim() && !!actual?.trim() && expected.trim() === actual.trim();
 }
 
+export function invoiceTotalMatches(expectedCents: number, actualDollars: number | null | undefined): boolean {
+  return Number.isFinite(actualDollars) && Math.round(actualDollars! * 100) === expectedCents;
+}
+
+export function invoiceLinesMatch(
+  expected: { name: string; description: string; amountCents: number }[],
+  actual: { name: string | null | undefined; description: string | null | undefined; amount: string | number | null | undefined; quantity: string | number | null | undefined }[],
+): boolean {
+  if (expected.length !== actual.length) return false;
+  const normalize = (line: { name: string; description: string; amountCents: number }) =>
+    JSON.stringify([line.name, line.description, line.amountCents, 1]);
+  const actualLines = actual.map((line) => {
+    const amount = line.amount == null || line.amount === "" ? Number.NaN : Number(line.amount);
+    const quantity = line.quantity == null || line.quantity === "" ? Number.NaN : Number(line.quantity);
+    return JSON.stringify([
+      line.name ?? "",
+      line.description ?? "",
+      Number.isFinite(amount) ? Math.round(amount * 100) : null,
+      Number.isFinite(quantity) ? quantity : null,
+    ]);
+  }).sort();
+  return expected.map(normalize).sort().every((line, index) => line === actualLines[index]);
+}
+
+export function qboInvoiceLinesMatch(
+  expected: { name: string; description: string; amountCents: number }[],
+  actual: { Description?: string | null; Amount?: number | null; SalesItemLineDetail?: { Qty?: number | null } }[] | null | undefined,
+): boolean {
+  if (!actual || expected.length !== actual.length) return false;
+  const expectedLines = expected.map((line) => JSON.stringify([
+    `${line.name} - ${line.description}`.slice(0, 4000),
+    line.amountCents,
+    1,
+  ])).sort();
+  const actualLines = actual.map((line) => JSON.stringify([
+    line.Description ?? "",
+    Number.isFinite(line.Amount) ? Math.round(line.Amount! * 100) : null,
+    line.SalesItemLineDetail?.Qty ?? null,
+  ])).sort();
+  return expectedLines.every((line, index) => line === actualLines[index]);
+}
+
 function emailAddress(value: string): string {
   return (value.match(/<([^>]+)>/)?.[1] ?? value).trim().toLowerCase();
 }

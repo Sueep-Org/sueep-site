@@ -24,8 +24,8 @@ export function HowInvoicingWorks() {
           <tr>
             <TD>ERP</TD>
             <TD>
-              Knows what work is finished and what it costs. Drafts invoices, lets you check and edit them, creates them in
-              QuickBooks on Approve, emails them to the client or lists them for a portal upload, and tracks everything after:
+              Knows what work is finished and what it costs. Drafts invoices, lets you check and edit them, prepares the
+              provider invoice PDF for review, then marks work billed and sends or lists it for portal upload after Approve:
               proof of upload, portal status, follow-ups, short pays, billed and paid.
             </TD>
           </tr>
@@ -61,21 +61,24 @@ export function HowInvoicingWorks() {
           On <strong>Ready to Send</strong>, an Admin or the Business Manager opens the draft and checks the lines, the total,
           the due date and who it goes to. Lines, amounts and recipients can be changed here.
         </Step>
-        <Step n={4} title="Approve">
-          Approve creates the invoice in QuickBooks with the next INV number and marks the work <strong>Billed</strong> in the
-          ERP.
+        <Step n={4} title="Review the provider PDF">
+          Select <strong>Prepare invoice PDF for review</strong>. The provider invoice is created or opened without emailing
+          the client. Inspect the PDF and confirm the customer, lines and total.
         </Step>
-        <Step n={5} title="The client gets it">
+        <Step n={5} title="Approve">
+          Approve rechecks the provider invoice and PDF, marks the work <strong>Billed</strong> in the ERP, and starts delivery.
+        </Step>
+        <Step n={6} title="The client gets it">
           Email clients are emailed right away with the PDF. Portal clients (Procore, Coupa, vendor portals) go on{" "}
           <strong>Needs sending</strong> so someone uploads the PDF to the portal and clicks <strong>Mark uploaded</strong> with
           the portal number or a screenshot as proof.
         </Step>
-        <Step n={6} title="The portal reviews it (portal clients)">
+        <Step n={7} title="The portal reviews it (portal clients)">
           Whoever checks the portal sets the invoice to <strong>Under review</strong>, <strong>Approved</strong> or{" "}
           <strong>Sent back</strong> on the Invoices page. Sent back goes to the person who uploaded it to fix and{" "}
           <strong>Resubmit</strong>.
         </Step>
-        <Step n={7} title="The client pays">
+        <Step n={8} title="The client pays">
           The payment is recorded in QuickBooks with <strong>Receive payment</strong>, applied to that invoice. The next morning
           the ERP reads it and marks the work <strong>Paid</strong> with the payment date. If it&apos;s late, log each follow-up
           on the invoice; if it&apos;s paid short, say why (retainage, dispute, back charge).

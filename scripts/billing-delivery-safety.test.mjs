@@ -57,6 +57,162 @@ function loadEmail(mockSend, mockGet = async () => ({ data: null, error: null })
   return { email, logged, payloads };
 }
 
+async function loadQboApprovalHarness() {
+  const { PDFDocument } = await import("pdf-lib");
+  const document = await PDFDocument.create();
+  document.addPage();
+  const pdf = Buffer.from(await document.save());
+  const draft = {
+    id: "qbo-draft-1",
+    createdAt: new Date("2026-12-20T12:00:00Z"),
+    environment: "sandbox",
+    kind: "ITEMS",
+    groupType: "BUILDING",
+    groupId: "building-1",
+    title: "Test Building",
+    lines: [{ itemKey: null, projectId: null, lineKind: "TURN", name: "Paint", description: "Unit 101 · Work date 2026-12-20", amountCents: 10_000 }],
+    totalCents: 10_000,
+    dueDate: null,
+    status: "DRAFT",
+    createdByEmail: "accounting@example.test",
+    approvedAt: null,
+    approvedByEmail: null,
+    qboInvoiceId: null,
+    invoiceNumber: null,
+    qboCustomerId: null,
+    clientCompanyId: null,
+    pdfVerifiedAt: null,
+    reconciliationReason: null,
+    sendTo: [],
+    cc: [],
+    recipientsSetAt: null,
+    period: null,
+  };
+  const providerInvoices = new Map();
+  const claims = [];
+  const emails = [];
+  let customerSequence = 0;
+  const prisma = {
+    qboInvoiceDraft: {
+      findFirst: async () => ({ ...draft, lines: draft.lines }),
+      findMany: async () => [],
+      update: async ({ data }) => {
+        Object.assign(draft, data);
+        return draft;
+      },
+      updateMany: async ({ where, data }) => {
+        if (where.status && draft.status !== where.status && !(where.status.in ?? []).includes(draft.status)) return { count: 0 };
+        Object.assign(draft, data);
+        return { count: 1 };
+      },
+    },
+    billableItemClaim: {
+      updateMany: async ({ data }) => {
+        claims.push(data.status);
+        return { count: 0 };
+      },
+    },
+    clientCompany: {
+      findUniqueOrThrow: async () => ({ name: "Test Customer", qboCustomerId: null, qboConfirmedAt: null }),
+    },
+    appSetting: {
+      findUnique: async () => null,
+      createMany: async () => ({ count: 1 }),
+    },
+    qboItem: { findUnique: async () => null },
+    projectContact: { findFirst: async () => null },
+    $queryRaw: async () => [{ n: 1411 }],
+    $transaction: async (operation) =>
+      typeof operation === "function"
+        ? operation({ qboInvoiceDraft: prisma.qboInvoiceDraft, billableItemClaim: prisma.billableItemClaim })
+        : Promise.all(operation),
+  };
+  const destination = {
+    company: { id: "company-1", name: "Test Customer" },
+    paymentTermsDays: null,
+    sendTo: { value: ["test-recipient@example.test"] },
+    cc: { value: [] },
+    method: { value: "EMAIL" },
+    portalUrl: { value: null },
+  };
+  const imports = {
+    "@prisma/client": { Prisma: { PrismaClientKnownRequestError: class PrismaClientKnownRequestError extends Error {} } },
+    "@/lib/prisma": { prisma },
+    "./dates": {
+      todayEasternKey: () => "2026-12-21",
+      utcDateKey: (value) => value.toISOString().slice(0, 10),
+    },
+    "./manualHoursRepeat": { addDaysKey: (value) => value },
+    "./invoiceDestination": {
+      draftRecipients: () => null,
+      loadBuildingInvoiceDestination: async () => destination,
+      loadProjectInvoiceDestination: async () => destination,
+      withDraftRecipients: (value) => value,
+    },
+    "./janitorialInvoiceDrafts": {
+      billingDateKey: () => "2026-12-21",
+      draftLines: () => [],
+      monthLabel: () => "December 2026",
+      monthlyContractTitle: (value) => value,
+    },
+    "./itemInvoiceDrafts": { markItemsBilled: async () => {} },
+    "./qboClient": {
+      loadQboConnection: async () => ({ status: "CONNECTED" }),
+      qboEnvironment: () => "sandbox",
+      qboGet: async (path) => {
+        if (path.startsWith("/query?")) {
+          if (path.includes("Customer")) return { QueryResponse: { Customer: [] } };
+          return { QueryResponse: { Item: [{ Id: "item-services", Name: "Services" }] } };
+        }
+        const id = decodeURIComponent(path.match(/\/invoice\/([^?]+)/)?.[1] ?? "");
+        return { Invoice: providerInvoices.get(id) };
+      },
+      qboPost: async (path, body) => {
+        if (path === "/customer") return { Customer: { Id: `customer-${++customerSequence}` } };
+        const invoice = {
+          ...body,
+          Id: "qbo-invoice-1",
+          DocNumber: body.DocNumber,
+          TotalAmt: body.Line.reduce((sum, line) => sum + line.Amount, 0),
+          Balance: body.Line.reduce((sum, line) => sum + line.Amount, 0),
+        };
+        providerInvoices.set(invoice.Id, invoice);
+        return { Invoice: invoice };
+      },
+      qboGetPdf: async () => pdf,
+    },
+    "./qboMapping": {
+      LINE_KINDS: [{ key: "TURN", label: "Turnovers" }],
+      QBO_ITEM_MAP_KEY: "qboItemMap",
+      sameName: (a, b) => a === b,
+      subCustomerName: (value) => value,
+    },
+    "./invoiceLinkSource": { QUICKBOOKS_LINKS: { source: "QUICKBOOKS" } },
+    "./invoiceDelivery": {
+      deliverApprovedInvoice: async () => "Emailed to test-recipient@example.test.",
+      emailSandboxTest: async (_invoice, email) => {
+        emails.push(email);
+        return "Test copy emailed to you.";
+      },
+      invoicePdfForReview: async (invoice) => {
+        const provider = providerInvoices.get(invoice.qboInvoiceId);
+        const checks = loadTypeScript("src/lib/erp/invoiceDeliveryChecks.ts");
+        if (!provider || provider.DocNumber !== invoice.number) return { pdf: null, error: "invoice number mismatch" };
+        if (provider.CustomerRef.value !== invoice.qboCustomerId) return { pdf: null, error: "customer mismatch" };
+        if (Math.round(provider.TotalAmt * 100) !== invoice.totalCents) return { pdf: null, error: "total mismatch" };
+        if (!checks.qboInvoiceLinesMatch(invoice.lines, provider.Line)) return { pdf: null, error: "line mismatch" };
+        return { pdf, error: "" };
+      },
+    },
+    "./invoiceDeliveryChecks": loadTypeScript("src/lib/erp/invoiceDeliveryChecks.ts"),
+  };
+  const qbo = loadTypeScript("src/lib/erp/qboInvoiceDrafts.ts", (id) => {
+    if (id in imports) return imports[id];
+    throw new Error(`Unexpected QuickBooks test import: ${id}`);
+  });
+  return { qbo, draft, providerInvoices, emails, claims };
+}
+
 test("invoice sender and reply-to are restricted to Sueep accounting", () => {
   const { invoiceSenderConfig } = loadTypeScript("src/lib/erp/invoiceDeliveryChecks.ts");
   assert.deepEqual(invoiceSenderConfig("Sueep Accounting <accounting@sueep.com>", undefined), {
@@ -141,7 +297,7 @@ test("JAG billing recipient follows configured company settings unless a narrowe
 });
 
 test("provider reconciliation requires exact sender, recipients, reply-to, and invoice subject", () => {
-  const { invoiceEmailSubject, invoiceNumbersMatch, matchesInvoiceProviderMessage } = loadTypeScript("src/lib/erp/invoiceDeliveryChecks.ts");
+  const { invoiceEmailSubject, invoiceLinesMatch, invoiceNumbersMatch, invoiceTotalMatches, matchesInvoiceProviderMessage, qboInvoiceLinesMatch } = loadTypeScript("src/lib/erp/invoiceDeliveryChecks.ts");
   const expected = {
     senderAddress: "Sueep Accounting <accounting@sueep.com>",
     to: ["billing@example.test"],
@@ -165,6 +321,14 @@ test("provider reconciliation requires exact sender, recipients, reply-to, and i
   assert.equal(invoiceNumbersMatch("INV-1", "INV-1"), true);
   assert.equal(invoiceNumbersMatch("INV-1", "INV-2"), false);
   assert.equal(invoiceNumbersMatch("INV-1", null), false);
+  const lines = [{ name: "Paint", description: "Unit 101 · Work date 2026-05-04", amountCents: 1_000 }];
+  assert.equal(invoiceTotalMatches(1_000, 10), true);
+  assert.equal(invoiceTotalMatches(1_000, 9.99), false);
+  assert.equal(invoiceTotalMatches(1_000, null), false);
+  assert.equal(invoiceLinesMatch(lines, [{ name: "Paint", description: lines[0].description, amount: "10.00", quantity: "1" }]), true);
+  assert.equal(invoiceLinesMatch(lines, [{ name: "Turn Over", description: lines[0].description, amount: "10.00", quantity: "1" }]), false);
+  assert.equal(qboInvoiceLinesMatch(lines, [{ Description: `Paint - ${lines[0].description}`, Amount: 10, SalesItemLineDetail: { Qty: 1 } }]), true);
+  assert.equal(qboInvoiceLinesMatch(lines, [{ Description: `Paint - ${lines[0].description}`, Amount: 9.99, SalesItemLineDetail: { Qty: 1 } }]), false);
 });
 
 test("invoice PDF validator accepts a parseable PDF and rejects invalid or empty files", async () => {
@@ -305,8 +469,16 @@ test("Resend lookup returns provider fields used for explicit invoice reconcilia
 
 async function loadDeliveryHarness(
   send,
-  hubspotSnapshot = { number: "INV-1", pdfUrl: "https://hubspot.example.test/invoice.pdf" },
+  hubspotSnapshot = { number: "INV-1", totalCents: 1_000, pdfUrl: "https://hubspot.example.test/invoice.pdf" },
   getResendEmail = async () => { throw new Error("Not used in the delivery test"); },
+  hubspotLines = [{ id: "hs-line-1", properties: { name: "Paint", description: "Unit 101 · Work date 2026-05-04", amount: "10.00", quantity: "1" } }],
+  qboInvoice = {
+    Invoice: {
+      DocNumber: "INV-1",
+      TotalAmt: 10,
+      Line: [{ Description: "Paint - Unit 101 · Work date 2026-05-04", Amount: 10, SalesItemLineDetail: { Qty: 1 } }],
+    },
+  },
 ) {
   const { PDFDocument } = await import("pdf-lib");
   const document = await PDFDocument.create();
@@ -373,10 +545,14 @@ async function loadDeliveryHarness(
       loadProjectInvoiceDestination: async () => null,
       withDraftRecipients: (destination) => destination,
     },
-    "./qboClient": { qboGetPdf: async () => pdf },
+    "./qboClient": { qboGet: async () => qboInvoice, qboGetPdf: async () => pdf },
     "./janitorialQualityChecks": { namesByEmail: async () => new Map() },
     "./portalStatus": { PORTAL_PICKABLE: [], isPortalStatus: () => false },
     "@/lib/hubspot/invoiceDrafts": { fetchInvoiceSnapshot: async () => hubspotSnapshot },
+    "@/lib/hubspot/invoices": {
+      listAssociatedLineItemIds: async () => hubspotLines.map((line) => line.id),
+      fetchLineItemsByIds: async () => hubspotLines,
+    },
     "./invoiceDeliveryChecks": checks,
     "./invoicePdfValidation": pdfValidation,
   };
@@ -461,9 +637,124 @@ test("HubSpot PDF lookup is bound to the approved invoice number and blocks mism
     assert.equal(mismatched.row.status, "NEEDS_SENDING");
     assert.match(mismatched.row.reason, /does not match the approved invoice/);
     assert.equal(fetchCount, 1);
+
+    const wrongTotal = await loadDeliveryHarness(
+      async () => { throw new Error("A mismatched invoice total must not be sent."); },
+      { number: "INV-1", totalCents: 999, pdfUrl: "https://hubspot.example.test/invoice.pdf" },
+    );
+    const totalBlocked = await wrongTotal.delivery.sendInvoiceDelivery(
+      "delivery-1",
+      { ...wrongTotal.invoice, qboInvoiceId: null, hubspotInvoiceId: "hs-1" },
+      { kind: "EMAIL", to: ["billing@example.test"], cc: [] },
+      "accounting@example.test",
+    );
+    assert.equal(totalBlocked.ok, false);
+    assert.match(wrongTotal.row.reason, /total does not match/);
+
+    const wrongLine = await loadDeliveryHarness(
+      async () => { throw new Error("Mismatched invoice lines must not be sent."); },
+      undefined,
+      undefined,
+      [{ id: "hs-line-1", properties: { name: "Turn Over", description: "Unit 101 · Work date 2026-05-04", amount: "10.00", quantity: "1" } }],
+    );
+    const linesBlocked = await wrongLine.delivery.sendInvoiceDelivery(
+      "delivery-1",
+      { ...wrongLine.invoice, qboInvoiceId: null, hubspotInvoiceId: "hs-1" },
+      { kind: "EMAIL", to: ["billing@example.test"], cc: [] },
+      "accounting@example.test",
+    );
+    assert.equal(linesBlocked.ok, false);
+    assert.match(wrongLine.row.reason, /lines do not match/);
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("QuickBooks PDF delivery checks number, total, and individual lines against the approved snapshot", async () => {
+  process.env.INVOICE_RESEND_FROM = "accounting@sueep.com";
+  process.env.INVOICE_REPLY_TO = "accounting@sueep.com";
+  process.env.RESEND_API_KEY = "test-only";
+  const cases = [
+    [{ Invoice: { DocNumber: "INV-2", TotalAmt: 10, Line: [{ Description: "Paint - Unit 101 · Work date 2026-05-04", Amount: 10, SalesItemLineDetail: { Qty: 1 } }] } }, /invoice number does not match/],
+    [{ Invoice: { DocNumber: "INV-1", TotalAmt: 9.99, Line: [{ Description: "Paint - Unit 101 · Work date 2026-05-04", Amount: 9.99, SalesItemLineDetail: { Qty: 1 } }] } }, /invoice total does not match/],
+    [{ Invoice: { DocNumber: "INV-1", TotalAmt: 10, Line: [{ Description: "Turn Over - Unit 101 · Work date 2026-05-04", Amount: 10, SalesItemLineDetail: { Qty: 1 } }] } }, /invoice lines do not match/],
+  ];
+  for (const [qboInvoice, expected] of cases) {
+    const harness = await loadDeliveryHarness(
+      async () => { throw new Error("A mismatched QuickBooks invoice must not be sent."); },
+      undefined,
+      undefined,
+      undefined,
+      qboInvoice,
+    );
+    const result = await harness.delivery.sendInvoiceDelivery(
+      "delivery-1",
+      harness.invoice,
+      { kind: "EMAIL", to: ["billing@example.test"], cc: [] },
+      "accounting@example.test",
+    );
+    assert.equal(result.ok, false);
+    assert.match(harness.row.reason, expected);
+  }
+});
+
+test("pre-approval PDF review returns the verified provider PDF and checks the QuickBooks customer", async () => {
+  const matching = await loadDeliveryHarness(
+    async () => { throw new Error("PDF review must not send email."); },
+    undefined,
+    undefined,
+    undefined,
+    {
+      Invoice: {
+        DocNumber: "INV-1",
+        CustomerRef: { value: "qbo-customer-1" },
+        TotalAmt: 10,
+        Line: [{ Description: "Paint - Unit 101 · Work date 2026-05-04", Amount: 10, SalesItemLineDetail: { Qty: 1 } }],
+      },
+    },
+  );
+  const reviewed = await matching.delivery.invoicePdfForReview({ ...matching.invoice, qboCustomerId: "qbo-customer-1" });
+  assert.equal(reviewed.error, "");
+  assert.equal(reviewed.pdf.equals(matching.pdf), true);
+
+  const mismatched = await loadDeliveryHarness(async () => { throw new Error("No email is expected."); });
+  const blocked = await mismatched.delivery.invoicePdfForReview({ ...mismatched.invoice, qboCustomerId: "different-customer" });
+  assert.equal(blocked.pdf, null);
+  assert.match(blocked.error, /customer does not match/);
+});
+
+test("QuickBooks invoice creation, PDF review, and final approval are separate steps", async () => {
+  const harness = await loadQboApprovalHarness();
+  const premature = await harness.qbo.approveQboDraft("qbo-draft-1", "accounting@example.test");
+  assert.match(premature.error, /Prepare and review/);
+  assert.equal(harness.providerInvoices.size, 0);
+
+  const prepared = await harness.qbo.prepareQboDraft("qbo-draft-1", "accounting@example.test");
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  assert.equal(harness.draft.status, "PDF_READY");
+  assert.ok(harness.draft.pdfVerifiedAt);
+  assert.equal(harness.providerInvoices.size, 1);
+  assert.equal(harness.emails.length, 0);
+
+  const review = await harness.qbo.qboDraftReviewPdf("qbo-draft-1");
+  assert.equal(review.number, prepared.number);
+  assert.ok(review.pdf.length > 0);
+  const approved = await harness.qbo.approveQboDraft("qbo-draft-1", "accounting@example.test");
+  assert.equal(approved.ok, true);
+  assert.equal(harness.draft.status, "TESTED");
+  assert.deepEqual(harness.emails, ["accounting@example.test"]);
+  assert.equal(harness.providerInvoices.size, 1);
+});
+
+test("QuickBooks approval is blocked if the reviewed provider invoice changes", async () => {
+  const harness = await loadQboApprovalHarness();
+  await harness.qbo.prepareQboDraft("qbo-draft-1", "accounting@example.test");
+  const providerInvoice = harness.providerInvoices.get("qbo-invoice-1");
+  providerInvoice.Line[0].Amount = 99;
+  const result = await harness.qbo.approveQboDraft("qbo-draft-1", "accounting@example.test");
+  assert.match(result.error, /line items do not match the approved invoice lines/);
+  assert.equal(harness.draft.status, "RECONCILIATION_REQUIRED");
+  assert.equal(harness.emails.length, 0);
 });
 
 test("concurrent delivery claims send one PDF email and persist provider history", async () => {

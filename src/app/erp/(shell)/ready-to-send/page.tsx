@@ -10,13 +10,15 @@ import { BILLING_METHOD_LABELS, PORTAL_METHODS } from "@/lib/erp/clientCompanies
 import { recipientContacts, type RecipientContact } from "@/lib/erp/invoiceRecipients";
 import { draftRecipients, loadBuildingInvoiceDestination, loadProjectInvoiceDestination, periodRecipients, withDraftRecipients, type InvoiceDestination } from "@/lib/erp/invoiceDestination";
 import { loadBillableGroups, loadWaitingItemDrafts } from "@/lib/erp/itemInvoiceDrafts";
+import { activeBillableItemClaims } from "@/lib/erp/billableItemClaims";
 import { describePlan, invoiceLinesFor, planDelivery } from "@/lib/erp/invoiceDelivery";
+import { invoiceSenderConfig } from "@/lib/erp/invoiceDeliveryChecks";
 import { DELIVERY_WAITING_WHERE } from "@/lib/erp/portalStatus";
 import { deliveryCutoffText, loadDeliveryCutoffs } from "@/lib/erp/billingCutoffs";
 import { loadPayApp } from "@/lib/erp/payAppLines";
 import { namesByEmail } from "@/lib/erp/janitorialQualityChecks";
 import { CLAIM_TEXT, billingDateKey, draftLines, linesTotal, monthLabel } from "@/lib/erp/janitorialInvoiceDrafts";
-import { ReadyToSend, type BillableGroupRow, type DeliveryRow, type DraftRecipientsRow, type DraftRow, type MonthRow, type QboTestRow } from "./ReadyToSend";
+import { ReadyToSend, type BillableClaimRow, type BillableGroupRow, type DeliveryRow, type DraftRecipientsRow, type DraftRow, type MonthRow, type QboTestRow } from "./ReadyToSend";
 import { withHubSpotId } from "@/lib/erp/invoiceLinkSource";
 import { qboEnvironment } from "@/lib/erp/qboClient";
 import { BillingFlowBar } from "@/app/erp/components/BillingFlowBar";
@@ -27,12 +29,13 @@ export const dynamic = "force-dynamic";
 
 const groupHref = (type: string, id: string) => (type === "PROJECT" ? `/erp/projects/${id}` : `/erp/buildings/${id}`);
 
-function destinationSummary(d: InvoiceDestination | null): { client: string | null; method: string | null; sendTo: string | null } {
-  if (!d) return { client: null, method: null, sendTo: null };
+function destinationSummary(d: InvoiceDestination | null): { client: string | null; method: string | null; sendTo: string | null; sendToSource: string | null } {
+  if (!d) return { client: null, method: null, sendTo: null, sendToSource: null };
   return {
     client: d.company?.name ?? null,
     method: d.method.value ? BILLING_METHOD_LABELS[d.method.value] : null,
     sendTo: d.sendTo.value.join(", ") || null,
+    sendToSource: recipientsFrom(d),
   };
 }
 
@@ -81,10 +84,17 @@ export default async function ReadyToSendPage() {
   };
 
   const qboEnv = qboEnvironment();
-  const [draftRows0, failed, discarded, billable, itemDrafts, waitingDeliveries, toQuickBooks, qboDrafts, qboTests] = await Promise.all([
+  const invoiceSender = invoiceSenderConfig(process.env.INVOICE_RESEND_FROM, process.env.INVOICE_REPLY_TO);
+  const invoiceSenderAddress = "error" in invoiceSender ? null : invoiceSender.from;
+  const invoiceSenderIssue: string | null = "error" in invoiceSender
+    ? invoiceSender.error ?? null
+    : process.env.RESEND_API_KEY?.trim()
+      ? null
+      : "Resend API key is not configured; invoice email sending is blocked.";
+  const [draftRows0, failed, discarded, billable, itemDrafts, waitingDeliveries, toQuickBooks, qboDrafts, qboTests, claims0] = await Promise.all([
     prisma.hubSpotContractInvoice.findMany({
-      where: { draftedByErp: true, status: "draft" },
-      select: { hubspotInvoiceId: true, amountCents: true, invoiceDate: true, dueDate: true, period: { select: periodSelect } },
+      where: { draftedByErp: true, status: { in: ["draft", "open"] }, approvedAt: null },
+      select: { hubspotInvoiceId: true, amountCents: true, invoiceDate: true, dueDate: true, pdfVerifiedAt: true, pdfPreparationStartedAt: true, status: true, period: { select: periodSelect } },
       orderBy: { invoiceDate: "asc" },
     }),
     prisma.recurringContractPeriod.findMany({
@@ -102,6 +112,7 @@ export default async function ReadyToSendPage() {
     draftsGoToQuickBooks(),
     loadWaitingQboDrafts(),
     loadRecentQboTests(),
+    activeBillableItemClaims(undefined, ["production", qboEnvironment()]),
   ]);
   // Waiting month drafts are HubSpot drafts until the switch to QuickBooks.
   const drafts = withHubSpotId(draftRows0);
@@ -150,11 +161,15 @@ export default async function ReadyToSendPage() {
       draftTotalCents: d.amountCents,
       ...destinationSummary(dest),
       deliveryPlan: describePlan(planDelivery(dest)),
+      invoiceSender: invoiceSenderAddress,
+      invoiceSenderIssue,
       recipients: recipientsRow(dest, "BUILDING", contacts.get(`BUILDING:${d.period.recurringContract.buildingId}`) ?? []),
       paymentTermsDays: dest?.paymentTermsDays ?? null,
       href: `/erp/janitorial/contracts/${d.period.recurringContract.id}`,
       blocked: null,
-      canEdit: true,
+      canEdit: !d.pdfPreparationStartedAt && d.status === "draft",
+      pdfReviewReady: !!d.pdfVerifiedAt,
+      providerInvoiceExists: !!d.pdfPreparationStartedAt || d.status === "open",
     };
   });
   for (const { draft, lines, dueDate } of itemDrafts) {
@@ -185,16 +200,21 @@ export default async function ReadyToSendPage() {
       draftTotalCents: total,
       ...destinationSummary(dest),
       deliveryPlan: describePlan(planDelivery(dest)),
+      invoiceSender: invoiceSenderAddress,
+      invoiceSenderIssue,
       recipients: recipientsRow(dest, draft.groupType, contacts.get(`${draft.groupType}:${draft.groupId}`) ?? []),
       paymentTermsDays: dest?.paymentTermsDays ?? null,
       href: groupHref(draft.groupType, draft.groupId),
       blocked: null,
       canEdit: false,
+      pdfReviewReady: draft.status === "PDF_READY" && !!draft.pdfVerifiedAt,
+      providerInvoiceExists: draft.status !== "DRAFT",
     });
   }
 
   // Drafts for QuickBooks (qboInvoiceDrafts.ts). On local dev these are sandbox tests.
   for (const d of qboDrafts) {
+    const reconciliationRequired = d.status === "RECONCILIATION_REQUIRED" || d.status === "APPROVING" || (d.status === "PDF_READY" && !d.pdfVerifiedAt);
     const dest = withDraftRecipients(destinations.get(`${d.groupType}:${d.groupId}`) ?? null, draftRecipients(d));
     const c = draftContent(d, dest?.paymentTermsDays ?? null);
     const noCompany = dest?.company ? null : `No client company on this ${d.groupType === "PROJECT" ? "job" : "building"}. Set one before approving.`;
@@ -204,7 +224,9 @@ export default async function ReadyToSendPage() {
       periodId: d.id,
       building: d.title,
       month: c.subtitle,
-      note: noCompany,
+      note: reconciliationRequired
+        ? d.reconciliationReason ?? `QuickBooks invoice ${d.invoiceNumber ?? "(number unavailable)"} is awaiting provider reconciliation. No email was sent. Verify QuickBooks before taking further action.`
+        : noCompany,
       discardedBy: null,
       hubspotInvoiceId: null,
       invoiceDateKey: c.invoiceDateKey,
@@ -215,17 +237,27 @@ export default async function ReadyToSendPage() {
       totalCents: c.totalCents,
       draftTotalCents: c.totalCents,
       ...destinationSummary(dest),
-      deliveryPlan:
-        qboEnv === "production"
-          ? `Creates the invoice in QuickBooks and marks the work Billed. ${describePlan(planDelivery(dest))}`
-          : `Test: creates the invoice in the QuickBooks sandbox company and emails only you a copy. Nothing in the ERP is marked billed. Live: ${describePlan(planDelivery(dest))}`,
+      deliveryPlan: reconciliationRequired
+        ? "No email was sent. Reconcile the existing QuickBooks invoice before taking further action."
+        : qboEnv === "production"
+          ? `Creates the QuickBooks invoice for PDF review. Approve then marks the work Billed. ${describePlan(planDelivery(dest))}`
+          : `Test: Prepare creates the invoice in the QuickBooks sandbox company for review; Approve emails only you a copy. Nothing in the ERP is marked billed. Live: ${describePlan(planDelivery(dest))}`,
+      invoiceSender: invoiceSenderAddress,
+      invoiceSenderIssue,
       recipients: recipientsRow(dest, d.groupType, contacts.get(`${d.groupType}:${d.groupId}`) ?? []),
       paymentTermsDays: dest?.paymentTermsDays ?? null,
       testOnly: qboEnv !== "production",
       href: d.kind === "MONTH" && d.period ? `/erp/janitorial/contracts/${d.period.recurringContract.id}` : groupHref(d.groupType, d.groupId),
-      blocked: noCompany,
+      blocked: reconciliationRequired
+        ? `Reconciliation required for QuickBooks invoice ${d.invoiceNumber ?? "(number unavailable)"} (${d.qboInvoiceId ?? "ID unavailable"}). Do not retry or create another invoice.`
+        : noCompany,
+      reconciliationRequired,
+      reconciliationHasProviderInvoice: !!d.qboInvoiceId,
+      invoiceUrl: d.qboInvoiceId ? qboInvoiceUrl(qboEnv, d.qboInvoiceId) : undefined,
+      pdfReviewReady: d.status === "PDF_READY" && !!d.pdfVerifiedAt,
+      providerInvoiceExists: !!d.qboInvoiceId,
       // A sandbox month is a real month in the shared database, so only live drafts edit it.
-      canEdit: d.kind === "MONTH" && qboEnv === "production",
+      canEdit: d.kind === "MONTH" && qboEnv === "production" && !d.qboInvoiceId,
       editLines: d.kind === "ITEMS" ? (c.lines as QboDraftLine[]).filter((l) => l.itemKey).map((l) => ({ itemKey: l.itemKey!, name: l.name, amountCents: l.amountCents })) : undefined,
       lineTargets: d.kind === "ITEMS" ? [...new Map((c.lines as QboDraftLine[]).filter((l) => l.itemKey).map((l) => [l.itemKey!, l.description])).entries()].map(([key, label]) => ({ key, label })) : undefined,
     });
@@ -300,6 +332,7 @@ export default async function ReadyToSendPage() {
     ...destinationSummary(destinations.get(g.key) ?? null),
     items: g.items.map((i) => ({ key: i.key, kind: i.kind, title: i.title, lineDescription: i.lineDescription, cents: i.cents, doneKey: i.doneKey, href: i.href, billingIssue: i.billingIssue, parts: i.parts })),
   }));
+  const claims: BillableClaimRow[] = claims0.map((claim) => ({ ...claim, createdAt: claim.createdAt.toISOString() }));
 
 
   return (
@@ -319,6 +352,8 @@ export default async function ReadyToSendPage() {
         drafts={draftRows}
         deliveries={deliveryRows}
         billable={billableRows}
+        claims={claims}
+        canRecoverClaims={canApproveInvoices(auth.role)}
         failed={failed.map(monthRow)}
         discarded={discarded.map(monthRow)}
         qbo={{ environment: qboEnv, on: toQuickBooks, tests: qboTestRows }}

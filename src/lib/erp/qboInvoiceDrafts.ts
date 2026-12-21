@@ -1,13 +1,13 @@
 /**
  * Ready to Send drafts that live in the ERP and become QuickBooks invoices
- * on Approve (ERP_QBO_INVOICING_PLAN.md Phase 3).
+ * during PDF preparation (ERP_QBO_INVOICING_PLAN.md Phase 3).
  *
  * A per-server switch decides where new drafts go: HubSpot (as before) or
  * QuickBooks. Local dev talks to the QuickBooks sandbox and the live site to
  * the real company, but both share one database, so drafts, the switch and
  * the invoice number counter are all kept per environment.
  *
- * Approve, for both janitorial months and picked finished work:
+ * Prepare for review, for both janitorial months and picked finished work:
  * - customer: the client company's QuickBooks customer (confirmed on Invoice
  *   setup), with a sub-customer per building or job under it, made the
  *   first time it's needed;
@@ -20,7 +20,9 @@
  * invoice (source QUICKBOOKS) and marked Billed, like a HubSpot Approve.
  * Production stays off until the cutover (Phase 5).
  *
- * Then it goes to the client (invoiceDelivery.ts, Phase 4): emailed with
+ * Accounting reviews the actual provider PDF before Approve. Approve then
+ * marks production work billed and sends it to the client using
+ * invoiceDelivery.ts (Phase 4): emailed with
  * QuickBooks' PDF, or onto Needs upload / Needs sending. A sandbox Approve
  * only emails the approver a test copy.
  */
@@ -34,7 +36,8 @@ import { markItemsBilled } from "./itemInvoiceDrafts";
 import { loadQboConnection, qboEnvironment, qboGet, qboPost, type QboEnvironment } from "./qboClient";
 import { LINE_KINDS, QBO_ITEM_MAP_KEY, sameName, subCustomerName, type LineKind } from "./qboMapping";
 import { QUICKBOOKS_LINKS } from "./invoiceLinkSource";
-import { deliverApprovedInvoice, emailSandboxTest, type InvoiceForDelivery } from "./invoiceDelivery";
+import { deliverApprovedInvoice, emailSandboxTest, invoicePdfForReview, type InvoiceForDelivery } from "./invoiceDelivery";
+import { invoiceNumbersMatch, invoiceTotalMatches, qboInvoiceLinesMatch } from "./invoiceDeliveryChecks";
 
 export type QboDraftLine = {
   /** "TURN:<id>", "SOV:<id>", "CO:<id>"; null on janitorial lines */
@@ -123,30 +126,44 @@ export async function createMonthDraft(periodId: string): Promise<{ result: "dra
 }
 
 /** Makes this server's draft for picked finished work in one building or job. */
-export async function createItemsDraft(group: { type: "BUILDING" | "PROJECT"; id: string; name: string }, lines: QboDraftLine[], email: string) {
-  await prisma.qboInvoiceDraft.create({
-    data: {
-      environment: qboEnvironment(),
-      kind: "ITEMS",
-      groupType: group.type,
-      groupId: group.id,
-      title: group.name,
-      lines: lines as unknown as Prisma.InputJsonValue,
-      totalCents: total(lines),
-      createdByEmail: email,
-    },
+export async function createItemsDraft(
+  group: { type: "BUILDING" | "PROJECT"; id: string; name: string },
+  lines: QboDraftLine[],
+  email: string,
+  claimBatchId: string,
+) {
+  await prisma.$transaction(async (tx) => {
+    const draft = await tx.qboInvoiceDraft.create({
+      data: {
+        environment: qboEnvironment(),
+        kind: "ITEMS",
+        groupType: group.type,
+        groupId: group.id,
+        title: group.name,
+        lines: lines as unknown as Prisma.InputJsonValue,
+        totalCents: total(lines),
+        createdByEmail: email,
+      },
+    });
+    const claims = await tx.billableItemClaim.updateMany({
+      where: { batchId: claimBatchId, status: "CLAIMED" },
+      data: { status: "DRAFT", qboInvoiceDraftId: draft.id, reason: null },
+    });
+    if (claims.count !== new Set(lines.map((line) => line.itemKey).filter(Boolean)).size) {
+      throw new Error("QuickBooks draft was created, but its source-work reservations could not be finalized.");
+    }
   });
 }
 
 /** Items on this server's waiting drafts, kept off Ready to bill. */
 export async function itemKeysOnQboDrafts(): Promise<Set<string>> {
-  const drafts = await prisma.qboInvoiceDraft.findMany({ where: { environment: qboEnvironment(), status: "DRAFT", kind: "ITEMS" }, select: { lines: true } });
+  const drafts = await prisma.qboInvoiceDraft.findMany({ where: { environment: qboEnvironment(), status: { in: ["DRAFT", "PDF_READY"] }, kind: "ITEMS" }, select: { lines: true } });
   return new Set(drafts.flatMap((d) => (d.lines as QboDraftLine[]).map((l) => l.itemKey).filter((k): k is string => !!k)));
 }
 
 /** True when this server has a live (waiting or approved) draft for the month. */
 export async function monthHasQboDraft(periodId: string): Promise<boolean> {
-  return (await prisma.qboInvoiceDraft.count({ where: { environment: qboEnvironment(), periodId, status: { in: ["DRAFT", "APPROVED"] } } })) > 0;
+  return (await prisma.qboInvoiceDraft.count({ where: { environment: qboEnvironment(), periodId, status: { in: ["DRAFT", "PDF_READY", "APPROVED"] } } })) > 0;
 }
 
 const draftInclude = {
@@ -185,7 +202,11 @@ export function draftContent(d: LoadedQboDraft, paymentTermsDays: number | null)
 
 /** This server's waiting drafts, for Ready to Send. */
 export async function loadWaitingQboDrafts() {
-  return prisma.qboInvoiceDraft.findMany({ where: { environment: qboEnvironment(), status: "DRAFT" }, include: draftInclude, orderBy: { createdAt: "asc" } });
+  return prisma.qboInvoiceDraft.findMany({
+    where: { environment: qboEnvironment(), status: { in: ["DRAFT", "PDF_READY", "APPROVING", "RECONCILIATION_REQUIRED"] } },
+    include: draftInclude,
+    orderBy: { createdAt: "asc" },
+  });
 }
 
 /** Sandbox test invoices from the last 14 days, so they can be checked in the sandbox company. */
@@ -203,7 +224,7 @@ export function qboInvoiceUrl(env: QboEnvironment, qboInvoiceId: string): string
 }
 
 async function loadDraft(id: string) {
-  return prisma.qboInvoiceDraft.findFirst({ where: { id, environment: qboEnvironment(), status: "DRAFT" }, include: draftInclude });
+  return prisma.qboInvoiceDraft.findFirst({ where: { id, environment: qboEnvironment(), status: { in: ["DRAFT", "PDF_READY"] } }, include: draftInclude });
 }
 
 /** What "Email me a preview" needs for a waiting draft. */
@@ -220,6 +241,7 @@ export async function setQboDraftDueDate(id: string, dueKey: string): Promise<{ 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dueKey)) return { error: "Pick a due date." };
   const d = await loadDraft(id);
   if (!d) return { error: "This draft isn't waiting anymore." };
+  if (d.status !== "DRAFT") return { error: "Prepare the PDF after making invoice changes." };
   const terms = (await destinationOf(d))?.paymentTermsDays ?? null;
   if (terms != null) return { error: `This client has payment terms (Net ${terms}), so the due date follows them. Change the terms on the company to change it.` };
   if (dueKey < draftContent(d, null).invoiceDateKey) return { error: "The due date can't be before the invoice date." };
@@ -234,6 +256,7 @@ export async function editQboMonthDraft(
 ): Promise<{ ok: true } | { error: string }> {
   const d = await loadDraft(id);
   if (!d) return { error: "This draft isn't waiting anymore." };
+  if (d.status !== "DRAFT") return { error: "Prepare the PDF after making invoice changes." };
   if (d.kind !== "MONTH" || !d.periodId) return { error: "Only janitorial months can be edited here. Discard and draft again from Ready to bill." };
   // The month is a real row in the shared database, so sandbox tests don't change it.
   if (d.environment !== "production") return { error: "This is a sandbox test of a real month, so it can't be edited from local dev." };
@@ -255,6 +278,7 @@ export async function editQboMonthDraft(
 export async function editQboItemsDraft(id: string, input: { itemKey: string; name: string; amountCents: number }[]): Promise<{ ok: true } | { error: string }> {
   const d = await loadDraft(id);
   if (!d) return { error: "This draft isn't waiting anymore." };
+  if (d.status !== "DRAFT") return { error: "Prepare the PDF after making invoice changes." };
   if (d.kind !== "ITEMS") return { error: "Janitorial months are edited with Edit amounts." };
   const template = new Map<string, QboDraftLine>();
   for (const l of d.lines as QboDraftLine[]) if (l.itemKey && !template.has(l.itemKey)) template.set(l.itemKey, l);
@@ -283,11 +307,58 @@ export async function editQboItemsDraft(id: string, input: { itemKey: string; na
 export async function discardQboDraft(id: string, email: string): Promise<{ ok: true } | { error: string }> {
   const d = await loadDraft(id);
   if (!d) return { error: "This draft isn't waiting anymore." };
-  await prisma.qboInvoiceDraft.update({ where: { id }, data: { status: "DISCARDED", discardedAt: new Date(), discardedByEmail: email } });
+  if (d.qboInvoiceId) return { error: "A QuickBooks invoice already exists. Verify it is voided or deleted, then record reconciliation before releasing this work." };
+  await prisma.$transaction([
+    prisma.qboInvoiceDraft.update({ where: { id }, data: { status: "DISCARDED", discardedAt: new Date(), discardedByEmail: email } }),
+    prisma.billableItemClaim.updateMany({
+      where: { qboInvoiceDraftId: id, status: { in: ["DRAFT", "CLAIMED"] } },
+      data: { status: "RELEASED", reason: "The QuickBooks draft was discarded." },
+    }),
+  ]);
   // The month's discard flag is shared with the live site, so only a live discard sets it.
   if (d.periodId && d.environment === "production") {
     await prisma.recurringContractPeriod.update({ where: { id: d.periodId }, data: { draftDiscardedAt: new Date(), draftDiscardedByEmail: email } });
   }
+  return { ok: true };
+}
+
+export async function reconcileQboInvoiceDraft(
+  id: string,
+  email: string,
+  reason: string,
+  disposition: "NEVER_CREATED" | "VOIDED_OR_DELETED",
+): Promise<{ ok: true } | { error: string }> {
+  const draft = await prisma.qboInvoiceDraft.findFirst({
+    where: { id, environment: qboEnvironment(), status: { in: ["DRAFT", "PDF_READY", "APPROVING", "RECONCILIATION_REQUIRED"] } },
+    select: { id: true, qboInvoiceId: true },
+  });
+  if (!draft) return { error: "This invoice draft is not awaiting reconciliation." };
+  if (draft.qboInvoiceId && disposition !== "VOIDED_OR_DELETED") {
+    return { error: "A QuickBooks invoice ID is recorded. Confirm that invoice was voided or deleted." };
+  }
+  if (!draft.qboInvoiceId && disposition !== "NEVER_CREATED" && disposition !== "VOIDED_OR_DELETED") {
+    return { error: "Confirm the QuickBooks invoice was never created, or was voided/deleted." };
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const updated = await tx.qboInvoiceDraft.updateMany({
+      where: { id, environment: qboEnvironment(), status: { in: ["DRAFT", "PDF_READY", "APPROVING", "RECONCILIATION_REQUIRED"] } },
+      data: {
+        status: "RECONCILED",
+        reconciliationReason: reason,
+        reconciledAt: new Date(),
+        reconciledByEmail: email,
+      },
+    });
+    if (updated.count !== 1) throw new Error("The QuickBooks draft changed while reconciliation was being recorded.");
+    await tx.billableItemClaim.updateMany({
+      where: { qboInvoiceDraftId: id, status: { in: ["DRAFT", "CLAIMED", "RECONCILIATION_REQUIRED"] } },
+      data: {
+        status: "RELEASED",
+        reason: `QuickBooks invoice reconciled by ${email}: ${reason}`,
+      },
+    });
+  });
   return { ok: true };
 }
 
@@ -419,7 +490,16 @@ function emailField(addresses: string[]) {
   return { Address: all.length <= 100 ? all : addresses[0]! };
 }
 
-type QboInvoiceResult = { Invoice: { Id: string; DocNumber?: string; TotalAmt: number; Balance: number } };
+type QboInvoiceResult = {
+  Invoice: {
+    Id: string;
+    DocNumber?: string;
+    CustomerRef?: { value?: string | null };
+    TotalAmt: number;
+    Balance: number;
+    Line?: { Description?: string | null; Amount?: number | null; SalesItemLineDetail?: { Qty?: number | null } }[];
+  };
+};
 
 /** The client's view and pay page, when QuickBooks Payments is on for the company. Null otherwise. */
 async function payLink(qboInvoiceId: string): Promise<string | null> {
@@ -432,36 +512,122 @@ async function payLink(qboInvoiceId: string): Promise<string | null> {
 }
 
 /**
- * Approve: creates the invoice in QuickBooks. Safe to click again after a
- * failure: the number is kept on the draft and every write has a request id,
- * so QuickBooks never makes a second customer or invoice.
+ * PDF preparation creates the invoice in QuickBooks with a stable request
+ * ID; final approval revalidates it before billing or delivery.
  */
+export async function prepareQboDraft(id: string, email: string): Promise<{ ok: true; number: string; pdfUrl: string } | { error: string }> {
+  const result = await runQboDraft(id, email, true);
+  return "error" in result ? result : { ok: true, number: result.number, pdfUrl: `/api/erp/invoice-drafts/review-pdf?kind=qbo&rowId=${encodeURIComponent(id)}` };
+}
+
 export async function approveQboDraft(id: string, email: string): Promise<{ ok: true; number: string; delivery: string } | { error: string }> {
+  const result = await runQboDraft(id, email, false);
+  return "error" in result ? result : { ok: true, number: result.number, delivery: result.delivery };
+}
+
+export async function qboDraftReviewPdf(id: string): Promise<{ pdf: Buffer; number: string } | { error: string }> {
+  const d = await prisma.qboInvoiceDraft.findFirst({
+    where: { id, environment: qboEnvironment(), status: "PDF_READY" },
+    include: draftInclude,
+  });
+  if (!d?.qboInvoiceId || !d.qboCustomerId || !d.pdfVerifiedAt) return { error: "Prepare the QuickBooks invoice PDF before opening it." };
+  const dest = await destinationOf(d);
+  if (!dest?.company || d.clientCompanyId !== dest.company.id) return { error: "The billing customer changed after invoice preparation." };
+  const c = draftContent(d, dest?.paymentTermsDays ?? null);
+  const number = d.invoiceNumber ?? null;
+  const checked = await invoicePdfForReview({
+    recipients: draftRecipients(d),
+    hubspotInvoiceId: null,
+    qboInvoiceId: d.qboInvoiceId,
+    qboCustomerId: d.qboCustomerId,
+    number,
+    title: d.kind === "MONTH" && d.period ? monthlyContractTitle(d.title, d.period.periodStart) : d.title,
+    totalCents: c.totalCents,
+    dueDate: c.dueDateKey,
+    viewUrl: null,
+    pdfUrl: null,
+    lines: c.lines.map(({ name, description, amountCents }) => ({ name, description, amountCents })),
+    destType: d.groupType === "PROJECT" ? "PROJECT" : "BUILDING",
+    destId: d.groupId,
+    link: "",
+  });
+  return checked.pdf && number ? { pdf: checked.pdf, number } : { error: checked.error || "QuickBooks did not return an invoice number." };
+}
+
+async function runQboDraft(id: string, email: string, prepareOnly: boolean): Promise<{ ok: true; number: string; delivery: string } | { error: string }> {
   const env = qboEnvironment();
   const d = await loadDraft(id);
   if (!d) return { error: "This draft isn't waiting anymore." };
+  if (prepareOnly && d.status === "PDF_READY" && d.pdfVerifiedAt) return { ok: true, number: d.invoiceNumber ?? "", delivery: "" };
+  if (!prepareOnly && (d.status !== "PDF_READY" || !d.pdfVerifiedAt)) return { error: "Prepare and review the provider invoice PDF before approving." };
   const conn = await loadQboConnection();
   if (!conn || conn.status !== "CONNECTED") return { error: "QuickBooks isn't connected. Connect it on the QuickBooks page." };
 
   const dest = await destinationOf(d);
   if (!dest?.company) return { error: `${d.title} has no client company. Set one on the ${d.groupType === "PROJECT" ? "job" : "building"}, then approve.` };
+  if (d.clientCompanyId && d.clientCompanyId !== dest.company.id) return { error: "The billing customer changed after invoice preparation. Reconcile the existing provider invoice before proceeding." };
   const { lines, totalCents, invoiceDateKey, dueDateKey } = draftContent(d, dest.paymentTermsDays);
   if (!lines.length) return { error: "This draft has no lines." };
   if (totalCents < 0) return { error: "The invoice can't total less than $0." };
 
   let created: QboInvoiceResult["Invoice"];
   let customerId: string;
-  let number: string;
+  let number = d.invoiceNumber ?? "";
   try {
-    const parentId = await parentCustomer(env, dest.company.id, d.id);
-    customerId = await subCustomer(env, parentId, d.groupType, d.title, d.id);
-    const products = await productsFor(env, lines.map((l) => l.lineKind));
-    number = d.invoiceNumber ?? (await nextInvoiceNumber(env));
-    if (!d.invoiceNumber) await prisma.qboInvoiceDraft.update({ where: { id: d.id }, data: { invoiceNumber: number } });
-    const attention = await attentionFor(d.groupType, d.groupId);
-    const res = await qboPost<QboInvoiceResult>(
-      "/invoice",
-      {
+    if (prepareOnly) {
+      if (d.qboInvoiceId && d.qboCustomerId) {
+        const claimed = await prisma.$transaction(async (tx) => {
+          const result = await tx.qboInvoiceDraft.updateMany({
+            where: { id: d.id, status: { in: ["DRAFT", "PDF_READY"] } },
+            data: { status: "APPROVING", reconciliationReason: null },
+          });
+          if (result.count !== 1) return false;
+          await tx.billableItemClaim.updateMany({
+            where: { qboInvoiceDraftId: d.id, status: "DRAFT" },
+            data: { status: "CLAIMED", reason: "QuickBooks invoice PDF verification is in progress." },
+          });
+          return true;
+        });
+        if (!claimed) return { error: "Another accounting user is already preparing this invoice." };
+        try {
+          const response = await qboGet<QboInvoiceResult>(`/invoice/${encodeURIComponent(d.qboInvoiceId)}`);
+          if (!response.Invoice) throw new Error("QuickBooks did not return the saved invoice.");
+          created = response.Invoice;
+          customerId = d.qboCustomerId;
+          number = d.invoiceNumber ?? "";
+        } catch (error) {
+          await prisma.$transaction([
+            prisma.qboInvoiceDraft.update({ where: { id: d.id, status: "APPROVING" }, data: { status: "DRAFT", pdfVerifiedAt: null } }),
+            prisma.billableItemClaim.updateMany({ where: { qboInvoiceDraftId: d.id, status: "CLAIMED" }, data: { status: "DRAFT", reason: null } }),
+          ]);
+          return { error: `Could not retrieve the prepared QuickBooks invoice: ${error instanceof Error ? error.message : String(error)}` };
+        }
+      } else {
+      const parentId = await parentCustomer(env, dest.company.id, d.id);
+      customerId = await subCustomer(env, parentId, d.groupType, d.title, d.id);
+      const products = await productsFor(env, lines.map((l) => l.lineKind));
+      number = d.invoiceNumber ?? (await nextInvoiceNumber(env));
+      if (!d.invoiceNumber) await prisma.qboInvoiceDraft.update({ where: { id: d.id }, data: { invoiceNumber: number } });
+      const attention = await attentionFor(d.groupType, d.groupId);
+      const claimed = await prisma.$transaction(async (tx) => {
+        const result = await tx.qboInvoiceDraft.updateMany({
+          where: { id: d.id, status: "DRAFT" },
+          data: { status: "APPROVING", reconciliationReason: null },
+        });
+        if (result.count !== 1) return false;
+        await tx.billableItemClaim.updateMany({
+          where: { qboInvoiceDraftId: d.id, status: "DRAFT" },
+          data: { status: "CLAIMED", reason: "QuickBooks invoice preparation is in progress." },
+        });
+        return true;
+      });
+      if (!claimed) return { error: "Another accounting user is already preparing this invoice." };
+      const requestedNumber = number;
+      let response: QboInvoiceResult;
+      try {
+        response = await qboPost<QboInvoiceResult>(
+          "/invoice",
+          {
         CustomerRef: { value: customerId },
         DocNumber: number,
         TxnDate: invoiceDateKey,
@@ -469,7 +635,7 @@ export async function approveQboDraft(id: string, email: string): Promise<{ ok: 
         BillEmail: emailField(dest.sendTo.value),
         BillEmailCc: emailField(dest.cc.value),
         CustomerMemo: attention ? { value: `Attention: ${attention}` } : undefined,
-        PrivateNote: `Made by the Sueep ERP, approved by ${email}.`,
+        PrivateNote: `Made by the Sueep ERP and prepared for accounting review by ${email}.`,
         // No sales tax on ERP invoices (decision 4).
         Line: lines.map((l) => ({
           DetailType: "SalesItemLineDetail",
@@ -483,16 +649,149 @@ export async function approveQboDraft(id: string, email: string): Promise<{ ok: 
             ...(l.serviceDateKey ? { ServiceDate: l.serviceDateKey } : {}),
           },
         })),
-      },
-      d.id,
-    );
-    created = res.Invoice;
+          },
+          d.id,
+        );
+      } catch (error) {
+        const reason = "QuickBooks did not confirm the invoice creation result. Check QuickBooks before retrying or releasing this work.";
+        await prisma.$transaction([
+          prisma.qboInvoiceDraft.update({ where: { id: d.id, status: "APPROVING" }, data: { status: "RECONCILIATION_REQUIRED", reconciliationReason: reason } }),
+          prisma.billableItemClaim.updateMany({ where: { qboInvoiceDraftId: d.id, status: "CLAIMED" }, data: { status: "RECONCILIATION_REQUIRED", reason } }),
+        ]);
+        return { error: `${reason} ${error instanceof Error ? error.message : String(error)}` };
+      }
+      created = response.Invoice;
+      if (!invoiceNumbersMatch(requestedNumber, created.DocNumber ?? null)) {
+        const reason = "QuickBooks returned an invoice number that does not match the prepared number.";
+        await prisma.$transaction([
+          prisma.qboInvoiceDraft.update({ where: { id: d.id, status: "APPROVING" }, data: { qboInvoiceId: created.Id, invoiceNumber: created.DocNumber ?? requestedNumber, qboCustomerId: customerId, status: "RECONCILIATION_REQUIRED", reconciliationReason: reason } }),
+          prisma.billableItemClaim.updateMany({ where: { qboInvoiceDraftId: d.id, status: "CLAIMED" }, data: { qboInvoiceId: created.Id, status: "RECONCILIATION_REQUIRED", reason } }),
+        ]);
+        return { error: `${reason} Verify the invoice in QuickBooks before taking further action.` };
+      }
+      number = created.DocNumber ?? number;
+      await prisma.$transaction([
+        prisma.qboInvoiceDraft.update({
+          where: { id: d.id, status: "APPROVING" },
+          data: { qboInvoiceId: created.Id, invoiceNumber: number, qboCustomerId: customerId, clientCompanyId: dest.company.id },
+        }),
+        prisma.billableItemClaim.updateMany({ where: { qboInvoiceDraftId: d.id, status: "CLAIMED" }, data: { qboInvoiceId: created.Id } }),
+      ]);
+      }
+    } else {
+      if (!d.qboInvoiceId || !d.qboCustomerId) return { error: "The prepared QuickBooks invoice is missing its provider identifiers. Reconcile it before continuing." };
+      customerId = d.qboCustomerId;
+      number = d.invoiceNumber ?? "";
+      const claimed = await prisma.$transaction(async (tx) => {
+        const result = await tx.qboInvoiceDraft.updateMany({
+          where: { id: d.id, status: "PDF_READY" },
+          data: { status: "APPROVING", reconciliationReason: null },
+        });
+        if (result.count !== 1) return false;
+        await tx.billableItemClaim.updateMany({
+          where: { qboInvoiceDraftId: d.id, status: "DRAFT" },
+          data: { status: "CLAIMED", reason: "Accounting is approving the verified invoice." },
+        });
+        return true;
+      });
+      if (!claimed) return { error: "Another accounting user is already approving this invoice." };
+      let response: QboInvoiceResult;
+      try {
+        response = await qboGet<QboInvoiceResult>(`/invoice/${encodeURIComponent(d.qboInvoiceId)}`);
+      } catch (error) {
+        await prisma.$transaction([
+          prisma.qboInvoiceDraft.update({ where: { id: d.id, status: "APPROVING" }, data: { status: "DRAFT", pdfVerifiedAt: null } }),
+          prisma.billableItemClaim.updateMany({ where: { qboInvoiceDraftId: d.id, status: "CLAIMED" }, data: { status: "DRAFT", reason: null } }),
+        ]);
+        return { error: `Could not re-verify the prepared QuickBooks invoice: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      if (!response.Invoice) {
+        await prisma.$transaction([
+          prisma.qboInvoiceDraft.update({ where: { id: d.id, status: "APPROVING" }, data: { status: "DRAFT", pdfVerifiedAt: null } }),
+          prisma.billableItemClaim.updateMany({ where: { qboInvoiceDraftId: d.id, status: "CLAIMED" }, data: { status: "DRAFT", reason: null } }),
+        ]);
+        return { error: "QuickBooks did not return the prepared invoice. It remains unapproved; retry PDF preparation." };
+      }
+      created = response.Invoice;
+    }
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
   }
 
   const savedNumber = created.DocNumber ?? number;
   const totalSeen = Math.round(created.TotalAmt * 100);
+  const totalMatches = invoiceTotalMatches(totalCents, created.TotalAmt);
+  const customerMatches = created.CustomerRef?.value === customerId;
+  const numberMatches = invoiceNumbersMatch(number, created.DocNumber ?? null);
+  const linesMatch = qboInvoiceLinesMatch(
+    lines.map(({ name, description, amountCents }) => ({ name, description, amountCents })),
+    created.Line,
+  );
+  if (!totalMatches || !linesMatch || !customerMatches || !numberMatches) {
+    const reason = `QuickBooks invoice ${savedNumber} does not match the approved draft. Verify it before releasing this work.`;
+    await prisma.$transaction([
+      prisma.qboInvoiceDraft.update({
+        where: { id: d.id, status: "APPROVING" },
+        data: {
+          qboInvoiceId: created.Id,
+          invoiceNumber: savedNumber,
+          qboCustomerId: customerId,
+          status: "RECONCILIATION_REQUIRED",
+          reconciliationReason: reason,
+        },
+      }),
+      prisma.billableItemClaim.updateMany({
+        where: { qboInvoiceDraftId: d.id, status: "CLAIMED" },
+        data: { status: "RECONCILIATION_REQUIRED", qboInvoiceId: created.Id, reason },
+      }),
+    ]);
+    const discrepancies = [
+      !totalMatches ? `total ${(totalSeen / 100).toFixed(2)} does not match the approved ${(totalCents / 100).toFixed(2)}` : null,
+      !linesMatch ? "QuickBooks line items do not match the approved invoice lines" : null,
+      !customerMatches ? "QuickBooks invoice customer does not match the approved customer" : null,
+      !numberMatches ? "QuickBooks invoice number does not match the approved number" : null,
+    ].filter(Boolean).join("; ");
+    return {
+      error: `QuickBooks created ${savedNumber} (${created.Id}), but the ${discrepancies}. The invoice was not emailed or marked billed; reconcile it in QuickBooks before taking further action.`,
+    };
+  }
+  const review = await invoicePdfForReview({
+    recipients: draftRecipients(d),
+    hubspotInvoiceId: null,
+    qboInvoiceId: created.Id,
+    qboCustomerId: customerId,
+    number: savedNumber,
+    title: d.kind === "MONTH" && d.period ? monthlyContractTitle(d.title, d.period.periodStart) : d.title,
+    totalCents,
+    dueDate: `${dueDateKey}T12:00:00.000Z`,
+    viewUrl: null,
+    pdfUrl: null,
+    lines: lines.map(({ name, description, amountCents }) => ({ name, description, amountCents })),
+    destType: d.groupType === "PROJECT" ? "PROJECT" : "BUILDING",
+    destId: d.groupId,
+    link: "",
+  });
+  if (!review.pdf) {
+    if (prepareOnly) {
+      await prisma.$transaction([
+        prisma.qboInvoiceDraft.update({ where: { id: d.id, status: "APPROVING" }, data: { status: "DRAFT", pdfVerifiedAt: null, reconciliationReason: review.error } }),
+        prisma.billableItemClaim.updateMany({ where: { qboInvoiceDraftId: d.id, status: "CLAIMED" }, data: { status: "DRAFT", reason: review.error } }),
+      ]);
+    } else {
+      await prisma.$transaction([
+        prisma.qboInvoiceDraft.update({ where: { id: d.id, status: "APPROVING" }, data: { status: "DRAFT", pdfVerifiedAt: null, reconciliationReason: review.error } }),
+        prisma.billableItemClaim.updateMany({ where: { qboInvoiceDraftId: d.id, status: "CLAIMED" }, data: { status: "DRAFT", reason: null } }),
+      ]);
+    }
+    return { error: `Approval is blocked: ${review.error}` };
+  }
+  if (prepareOnly) {
+    await prisma.$transaction([
+      prisma.qboInvoiceDraft.update({ where: { id: d.id, status: "APPROVING" }, data: { status: "PDF_READY", pdfVerifiedAt: new Date(), reconciliationReason: null } }),
+      prisma.billableItemClaim.updateMany({ where: { qboInvoiceDraftId: d.id, status: "CLAIMED" }, data: { status: "DRAFT", reason: null } }),
+    ]);
+    return { ok: true, number: savedNumber, delivery: "" };
+  }
   const approved = { qboInvoiceId: created.Id, invoiceNumber: savedNumber, qboCustomerId: customerId, approvedAt: new Date(), approvedByEmail: email, totalCents };
   const check = totalSeen === totalCents ? "" : ` QuickBooks shows ${(totalSeen / 100).toFixed(2)}, not ${(totalCents / 100).toFixed(2)}. Check it there.`;
 
@@ -500,6 +799,7 @@ export async function approveQboDraft(id: string, email: string): Promise<{ ok: 
     recipients: draftRecipients(d),
     hubspotInvoiceId: null,
     qboInvoiceId: created.Id,
+    qboCustomerId: customerId,
     number: savedNumber,
     title: d.kind === "MONTH" && d.period ? monthlyContractTitle(d.title, d.period.periodStart) : d.title,
     totalCents,
@@ -513,7 +813,13 @@ export async function approveQboDraft(id: string, email: string): Promise<{ ok: 
   };
 
   if (env !== "production") {
-    await prisma.qboInvoiceDraft.update({ where: { id: d.id }, data: { ...approved, status: "TESTED" } });
+    await prisma.$transaction([
+      prisma.qboInvoiceDraft.update({ where: { id: d.id }, data: { ...approved, status: "TESTED" } }),
+      prisma.billableItemClaim.updateMany({
+        where: { qboInvoiceDraftId: d.id, status: { in: ["DRAFT", "CLAIMED"] } },
+        data: { status: "RELEASED", reason: "Sandbox test completed; it does not reserve production work." },
+      }),
+    ]);
     const sent = await emailSandboxTest(forDelivery, email);
     return { ok: true, number: savedNumber, delivery: `Made in the QuickBooks sandbox. Nothing in the ERP was marked billed. ${sent}${check}` };
   }
@@ -530,7 +836,13 @@ export async function approveQboDraft(id: string, email: string): Promise<{ ok: 
     balanceDueCents: Math.round(created.Balance * 100),
     linkedByName: "ERP invoice",
   };
-  const writes: Prisma.PrismaPromise<unknown>[] = [prisma.qboInvoiceDraft.update({ where: { id: d.id }, data: { ...approved, status: "APPROVED" } })];
+  const writes: Prisma.PrismaPromise<unknown>[] = [
+    prisma.qboInvoiceDraft.update({ where: { id: d.id, status: "APPROVING" }, data: { ...approved, status: "APPROVED", reconciliationReason: null } }),
+    prisma.billableItemClaim.updateMany({
+      where: { qboInvoiceDraftId: d.id, status: "CLAIMED" },
+      data: { status: "COMPLETED", qboInvoiceId: created.Id, reason: null },
+    }),
+  ];
   const units: { turnoverRequestId: string }[] = [];
   const sov: { projectId: string; sovItemId: string | null; changeOrderId: string | null }[] = [];
   if (d.kind === "MONTH" && d.periodId) {

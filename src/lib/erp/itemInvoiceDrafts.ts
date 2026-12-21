@@ -9,7 +9,7 @@
  * project's deal), one line per item. Each item is linked to the draft with
  * a manual link (HubSpotUnitInvoice / HubSpotSovInvoice), so the syncs leave
  * it alone and the paid sync marks it Paid later. Approve opens the invoice
- * in HubSpot (QuickBooks) and marks the items Billed, same follow-ups as the
+ * in HubSpot (QuickBooks), then marks the items Billed after PDF review, same follow-ups as the
  * Billing page. With QuickBooks drafts on (qboInvoiceDrafts.ts), the draft
  * lives in the ERP instead and needs no HubSpot deal.
  */
@@ -18,19 +18,22 @@ import { computeTurnoverPricing } from "@/lib/turnoverPricing";
 import { loadPricingSettings } from "@/lib/pricingSettingsServer";
 import type { PricingSettings } from "@/lib/pricingSettings";
 import { normalizeBillingStatus } from "./billingStatus";
+import { activeBillableItemClaims, claimBillableItems, updateBillableClaims } from "./billableItemClaims";
 import { BILLING_DATA_START } from "./dashboardMoney";
 import { todayEasternKey, utcDateKey } from "./dates";
 import { addDaysKey } from "./manualHoursRepeat";
 import { draftRecipients, loadBuildingInvoiceDestination, loadProjectInvoiceDestination } from "./invoiceDestination";
-import { deliverApprovedInvoice, invoiceLinesFor } from "./invoiceDelivery";
+import { deliverApprovedInvoice, invoiceLinesFor, invoicePdfForReview } from "./invoiceDelivery";
 import { syncProjectBillingFromRequest, syncProjectBillingFromSOV, syncSovPercentDone } from "@/lib/sovSync";
 import { createItemsDraft, draftsGoToQuickBooks, itemKeysOnQboDrafts, type QboDraftLine } from "./qboInvoiceDrafts";
+import { qboEnvironment } from "./qboClient";
 import {
   associateDefault,
   createDraftInvoice,
   deleteDraftInvoice,
   fetchInvoiceSnapshot,
   findBillingParties,
+  invoiceCustomerMatchesDeal,
   openInvoice,
   replaceInvoiceLines,
   setInvoiceDates,
@@ -186,7 +189,6 @@ export async function loadBillableGroups(only?: Set<string>): Promise<BillableGr
             unitNumber: true,
             billingStatus: true,
             approvedPriceCents: true,
-            priceCents: true,
             requestType: true,
             bedrooms: true,
             bathrooms: true,
@@ -229,10 +231,20 @@ export async function loadBillableGroups(only?: Set<string>): Promise<BillableGr
   ]);
 
   const onQboDrafts = await itemKeysOnQboDrafts();
+  const activeClaims = new Map((await activeBillableItemClaims(undefined, ["production", qboEnvironment()])).map((claim) => [claim.sourceItemKey, claim]));
   const groups = new Map<string, BillableGroup>();
   const add = (g: Omit<BillableGroup, "items">, item: BillableItem) => {
     if (only && !only.has(item.key)) return;
-    if (onQboDrafts.has(item.key)) return;
+    const claim = activeClaims.get(item.key);
+    if (claim) {
+      item.billingIssue = claim.reason ?? (claim.status === "RECONCILIATION_REQUIRED"
+        ? "An invoice may already exist for this work. Reconcile the provider invoice before releasing this reservation."
+        : claim.status === "CLAIMED"
+          ? "An invoice draft is being created for this work."
+          : "This work is already reserved by an invoice draft.");
+    } else if (onQboDrafts.has(item.key)) {
+      item.billingIssue = "This work is already present on a QuickBooks draft.";
+    }
     const existing = groups.get(g.key) ?? { ...g, items: [] };
     existing.items.push(item);
     groups.set(g.key, existing);
@@ -243,12 +255,12 @@ export async function loadBillableGroups(only?: Set<string>): Promise<BillableGr
     if (normalizeBillingStatus(tr.billingStatus ?? t.billingStatus) !== "NOT_BILLED") continue;
     const g = groupFor(t);
     const parts = turnParts(pricingSettings, tr);
-    const amountCents = tr.approvedPriceCents ?? tr.priceCents;
+    const amountCents = tr.approvedPriceCents;
     const serviceTotalCents = parts.reduce((sum, part) => sum + part.cents, 0);
     const unpricedServices = parts.filter((part) => part.cents <= 0).map((part) => part.name);
     const billingIssue =
       amountCents == null || amountCents <= 0
-        ? "No verified billable amount is saved for this unit."
+        ? "No approved billable amount is saved for this unit. Record the approved price before billing; the calculated price is not used."
         : parts.length === 0
           ? "No separately priced services are available for this unit."
           : unpricedServices.length > 0
@@ -349,8 +361,26 @@ export async function draftItems(picks: { key: string; amountCents: number }[], 
           serviceDateKey: i.doneKey,
         })),
       );
-      await createItemsDraft(g, lines, email);
-      results.push({ group: g.name, ok: true });
+      const claim = await claimBillableItems({
+        keys: g.items.map((item) => item.key),
+        environment: qboEnvironment(),
+        provider: "QUICKBOOKS",
+        group: g,
+        createdByEmail: email,
+      });
+      if ("error" in claim) {
+        results.push({ group: g.name, ok: false, note: claim.error });
+        continue;
+      }
+      try {
+        await createItemsDraft(g, lines, email, claim.batchId);
+        results.push({ group: g.name, ok: true });
+      } catch (error) {
+        await updateBillableClaims(claim.batchId, "RELEASED", {
+          reason: "QuickBooks draft creation failed before an invoice was created.",
+        });
+        results.push({ group: g.name, ok: false, note: error instanceof Error ? error.message : String(error) });
+      }
       continue;
     }
     if (!g.dealId) {
@@ -364,12 +394,25 @@ export async function draftItems(picks: { key: string; amountCents: number }[], 
         amountCents: line.amountCents,
       })),
     );
+    const claim = await claimBillableItems({
+      keys: g.items.map((item) => item.key),
+      environment: "production",
+      provider: "HUBSPOT",
+      group: g,
+      createdByEmail: email,
+    });
+    if ("error" in claim) {
+      results.push({ group: g.name, ok: false, note: claim.error });
+      continue;
+    }
     let invoiceId: string | null = null;
+    let providerCreateStarted = false;
     try {
       const dest = g.type === "BUILDING" ? await loadBuildingInvoiceDestination(g.id) : await loadProjectInvoiceDestination(g.id);
       const dueDateKey = addDaysKey(todayKey, dest?.paymentTermsDays ?? 0);
       const parties = await findBillingParties(g.dealId);
 
+      providerCreateStarted = true;
       invoiceId = await createDraftInvoice({ invoiceDateKey: todayKey, dueDateKey });
       await associateDefault("invoices", invoiceId, "deals", g.dealId);
       if (parties.contactId) await associateDefault("invoices", invoiceId, "contacts", parties.contactId);
@@ -377,28 +420,30 @@ export async function draftItems(picks: { key: string; amountCents: number }[], 
       await replaceInvoiceLines(invoiceId, lines);
       const snap = snapshotColumns(await fetchInvoiceSnapshot(invoiceId));
       const link = { hubspotInvoiceId: invoiceId, manual: true, linkedByName: "ERP draft", ...snap };
+      const createdInvoiceId = invoiceId;
+      const dealId = g.dealId;
+      if (!createdInvoiceId || !dealId) throw new Error("The HubSpot invoice draft could not be linked to its expected job.");
 
-      const writes = [];
-      for (const item of g.items) {
-        const amountCents = item.kind === "TURN" ? item.parts.reduce((sum, part) => sum + part.cents, 0) : amountByKey.get(item.key) ?? item.cents;
-        const [kind, id] = item.key.split(":") as [ItemKind, string];
-        if (kind === "TURN") {
-          const tr = await prisma.turnoverRequest.findUniqueOrThrow({ where: { id }, select: { buildingId: true, unitNumber: true } });
-          const invoiceLines = itemLines(item, item.cents).map((line) => ({
-            ...line,
-            description: itemLineDescription(item),
-          }));
-          writes.push(prisma.hubSpotUnitInvoice.create({ data: { ...link, buildingId: tr.buildingId!, unitNumber: tr.unitNumber!, turnoverRequestId: id, amountCents, invoiceLines } }));
-        } else {
-          const invoiceLines = itemLines(item, amountCents).map((line) => ({ ...line, description: itemLineDescription(item) }));
-          writes.push(prisma.hubSpotSovInvoice.create({ data: { ...link, projectId: item.projectId, ...(kind === "SOV" ? { sovItemId: id } : { changeOrderId: id }), amountCents, invoiceLines } }));
+      await prisma.$transaction(async (tx) => {
+        for (const item of g.items) {
+          const amountCents = item.kind === "TURN" ? item.parts.reduce((sum, part) => sum + part.cents, 0) : amountByKey.get(item.key) ?? item.cents;
+          const [kind, id] = item.key.split(":") as [ItemKind, string];
+          if (kind === "TURN") {
+            const tr = await tx.turnoverRequest.findUniqueOrThrow({ where: { id }, select: { buildingId: true, unitNumber: true } });
+            const invoiceLines = itemLines(item, item.cents).map((line) => ({
+              ...line,
+              description: itemLineDescription(item),
+            }));
+            await tx.hubSpotUnitInvoice.create({ data: { ...link, buildingId: tr.buildingId!, unitNumber: tr.unitNumber!, turnoverRequestId: id, amountCents, invoiceLines } });
+          } else {
+            const invoiceLines = itemLines(item, amountCents).map((line) => ({ ...line, description: itemLineDescription(item) }));
+            await tx.hubSpotSovInvoice.create({ data: { ...link, projectId: item.projectId, ...(kind === "SOV" ? { sovItemId: id } : { changeOrderId: id }), amountCents, invoiceLines } });
+          }
         }
-      }
-      writes.push(
-        prisma.itemInvoiceDraft.create({
+        const draft = await tx.itemInvoiceDraft.create({
           data: {
-            hubspotInvoiceId: invoiceId,
-            dealId: g.dealId,
+            hubspotInvoiceId: createdInvoiceId,
+            dealId,
             groupType: g.type,
             groupId: g.id,
             title: g.name,
@@ -406,12 +451,33 @@ export async function draftItems(picks: { key: string; amountCents: number }[], 
             createdByEmail: email,
             note: parties.contactId ? null : "No billing contact found on the deal. Add one to the draft in HubSpot before approving.",
           },
-        }),
-      );
-      await prisma.$transaction(writes);
+        });
+        const claims = await tx.billableItemClaim.updateMany({
+          where: { batchId: claim.batchId, status: "CLAIMED" },
+          data: { status: "DRAFT", hubspotInvoiceId: createdInvoiceId, itemInvoiceDraftId: draft.id, reason: null },
+        });
+        if (claims.count !== g.items.length) throw new Error("Invoice draft was created, but its source-work reservations could not be finalized.");
+      });
       results.push({ group: g.name, ok: true });
     } catch (e) {
-      if (invoiceId) await deleteDraftInvoice(invoiceId).catch(() => undefined);
+      if (invoiceId) {
+        try {
+          await deleteDraftInvoice(invoiceId);
+          await updateBillableClaims(claim.batchId, "RELEASED", { reason: "The incomplete HubSpot draft was deleted." });
+        } catch (cleanupError) {
+          const reason = `HubSpot invoice ${invoiceId} may exist after draft creation failed. Verify or delete it in HubSpot before releasing this work.`;
+          await updateBillableClaims(claim.batchId, "RECONCILIATION_REQUIRED", { hubspotInvoiceId: invoiceId, reason });
+          results.push({ group: g.name, ok: false, note: `${reason} Cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}` });
+          continue;
+        }
+      } else if (providerCreateStarted) {
+        const reason = "The HubSpot invoice creation outcome is unknown. Verify the provider before releasing this work.";
+        await updateBillableClaims(claim.batchId, "RECONCILIATION_REQUIRED", { reason });
+        results.push({ group: g.name, ok: false, note: reason });
+        continue;
+      } else {
+        await updateBillableClaims(claim.batchId, "RELEASED", { reason: "Draft creation failed before contacting HubSpot." });
+      }
       results.push({ group: g.name, ok: false, note: e instanceof Error ? e.message : String(e) });
     }
   }
@@ -430,21 +496,84 @@ async function linkedItems(hubspotInvoiceId: string) {
   return { units, sov };
 }
 
+export async function prepareItemDraft(draftId: string): Promise<{ ok: true; number: string; pdfUrl: string } | { error: string }> {
+  const draft = await prisma.itemInvoiceDraft.findUnique({ where: { id: draftId } });
+  if (!draft || !["DRAFT", "PDF_PREPARING", "PDF_READY"].includes(draft.status)) return { error: "This draft isn't waiting anymore." };
+  try {
+    if (!(await invoiceCustomerMatchesDeal(draft.hubspotInvoiceId, draft.dealId))) {
+      return { error: "The HubSpot invoice customer does not match the source job. Correct the customer association before approval." };
+    }
+    const { lines } = await invoiceLinesFor(draft.hubspotInvoiceId);
+    if (!lines.length || lines.reduce((sum, line) => sum + line.amountCents, 0) !== draft.totalCents) {
+      return { error: "The saved invoice lines do not reconcile to the approved total. Correct the invoice draft before approval." };
+    }
+    if (draft.status !== "PDF_READY") {
+      const todayKey = todayEasternKey();
+      const dest = draft.groupType === "BUILDING" ? await loadBuildingInvoiceDestination(draft.groupId) : await loadProjectInvoiceDestination(draft.groupId);
+      const setDue = (await invoiceLinesFor(draft.hubspotInvoiceId)).dueDate?.slice(0, 10) ?? null;
+      const dueDateKey = dest?.paymentTermsDays != null ? addDaysKey(todayKey, dest.paymentTermsDays) : setDue && setDue > todayKey ? setDue : todayKey;
+      if (draft.status === "DRAFT") {
+        await setInvoiceDates(draft.hubspotInvoiceId, { invoiceDateKey: todayKey, dueDateKey });
+        await prisma.itemInvoiceDraft.update({ where: { id: draftId, status: "DRAFT" }, data: { status: "PDF_PREPARING" } });
+      }
+      await openInvoice(draft.hubspotInvoiceId);
+    }
+    const snap = await fetchInvoiceSnapshot(draft.hubspotInvoiceId);
+    if (!snap.number || snap.status !== "open" || snap.totalCents !== draft.totalCents) {
+      return { error: "The opened HubSpot invoice number, status, or total does not match the approved draft." };
+    }
+    const checked = await invoicePdfForReview({
+      hubspotInvoiceId: draft.hubspotInvoiceId,
+      number: snap.number,
+      title: draft.title,
+      totalCents: draft.totalCents,
+      dueDate: snap.dueDate,
+      viewUrl: snap.viewUrl,
+      pdfUrl: snap.pdfUrl,
+      lines,
+      destType: draft.groupType === "PROJECT" ? "PROJECT" : "BUILDING",
+      destId: draft.groupId,
+      link: "",
+    });
+    if (!checked.pdf) return { error: `Approval is blocked: ${checked.error}` };
+    await prisma.$transaction([
+      prisma.hubSpotUnitInvoice.updateMany({ where: { hubspotInvoiceId: draft.hubspotInvoiceId }, data: snapshotColumns(snap) }),
+      prisma.hubSpotSovInvoice.updateMany({ where: { hubspotInvoiceId: draft.hubspotInvoiceId }, data: snapshotColumns(snap) }),
+      prisma.itemInvoiceDraft.update({ where: { id: draftId, status: { in: ["PDF_PREPARING", "PDF_READY"] } }, data: { status: "PDF_READY", invoiceNumber: snap.number, pdfVerifiedAt: new Date(), note: null } }),
+    ]);
+    return { ok: true, number: snap.number, pdfUrl: `/api/erp/invoice-drafts/review-pdf?kind=items&rowId=${encodeURIComponent(draftId)}` };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 export async function approveItemDraft(draftId: string, email: string): Promise<{ ok: true; number: string | null; delivery: string } | { error: string }> {
   const draft = await prisma.itemInvoiceDraft.findUnique({ where: { id: draftId } });
-  if (!draft || draft.status !== "DRAFT") return { error: "This draft isn't waiting anymore." };
+  if (!draft || draft.status !== "PDF_READY" || !draft.pdfVerifiedAt) return { error: "Prepare and review the verified invoice PDF before approving." };
   let snap: InvoiceSnapshot;
   try {
-    // Dated the day it's approved, since that's when the client gets it. Due
-    // date: today + the company's terms, else the date set on the draft (moved
-    // up to today if it's already past), else due on receipt.
-    const todayKey = todayEasternKey();
-    const dest = draft.groupType === "BUILDING" ? await loadBuildingInvoiceDestination(draft.groupId) : await loadProjectInvoiceDestination(draft.groupId);
-    const setDue = (await invoiceLinesFor(draft.hubspotInvoiceId)).dueDate?.slice(0, 10) ?? null;
-    const dueDateKey = dest?.paymentTermsDays != null ? addDaysKey(todayKey, dest.paymentTermsDays) : setDue && setDue > todayKey ? setDue : todayKey;
-    await setInvoiceDates(draft.hubspotInvoiceId, { invoiceDateKey: todayKey, dueDateKey });
-    await openInvoice(draft.hubspotInvoiceId);
     snap = await fetchInvoiceSnapshot(draft.hubspotInvoiceId);
+    const { lines } = await invoiceLinesFor(draft.hubspotInvoiceId);
+    if (snap.number !== draft.invoiceNumber || snap.status !== "open" || snap.totalCents !== draft.totalCents) {
+      return { error: "The provider invoice changed after PDF review. Prepare and review it again before approval." };
+    }
+    if (!(await invoiceCustomerMatchesDeal(draft.hubspotInvoiceId, draft.dealId))) {
+      return { error: "The HubSpot invoice customer no longer matches the source job." };
+    }
+    const checked = await invoicePdfForReview({
+      hubspotInvoiceId: draft.hubspotInvoiceId,
+      number: snap.number,
+      title: draft.title,
+      totalCents: draft.totalCents,
+      dueDate: snap.dueDate,
+      viewUrl: snap.viewUrl,
+      pdfUrl: snap.pdfUrl,
+      lines,
+      destType: draft.groupType === "PROJECT" ? "PROJECT" : "BUILDING",
+      destId: draft.groupId,
+      link: "",
+    });
+    if (!checked.pdf) return { error: `Approval is blocked: ${checked.error}` };
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
   }
@@ -454,6 +583,10 @@ export async function approveItemDraft(draftId: string, email: string): Promise<
     prisma.hubSpotUnitInvoice.updateMany({ where: { hubspotInvoiceId: draft.hubspotInvoiceId }, data: cols }),
     prisma.hubSpotSovInvoice.updateMany({ where: { hubspotInvoiceId: draft.hubspotInvoiceId }, data: cols }),
     prisma.itemInvoiceDraft.update({ where: { id: draftId }, data: { status: "APPROVED", approvedAt: new Date(), approvedByEmail: email, invoiceNumber: snap.number } }),
+    prisma.billableItemClaim.updateMany({
+      where: { hubspotInvoiceId: draft.hubspotInvoiceId, status: "DRAFT" },
+      data: { status: "COMPLETED", reason: null },
+    }),
   ]);
 
   await markItemsBilled(units, sov);
@@ -476,6 +609,28 @@ export async function approveItemDraft(draftId: string, email: string): Promise<
     email,
   );
   return { ok: true, number: snap.number, delivery };
+}
+
+export async function itemDraftReviewPdf(draftId: string): Promise<{ pdf: Buffer; number: string } | { error: string }> {
+  const draft = await prisma.itemInvoiceDraft.findUnique({ where: { id: draftId } });
+  if (!draft || draft.status !== "PDF_READY" || !draft.pdfVerifiedAt) return { error: "Prepare the invoice PDF before opening it." };
+  if (!(await invoiceCustomerMatchesDeal(draft.hubspotInvoiceId, draft.dealId))) return { error: "The HubSpot invoice customer no longer matches the source job." };
+  const [snap, { lines }] = await Promise.all([fetchInvoiceSnapshot(draft.hubspotInvoiceId), invoiceLinesFor(draft.hubspotInvoiceId)]);
+  if (snap.number !== draft.invoiceNumber || snap.status !== "open" || snap.totalCents !== draft.totalCents) return { error: "The provider invoice changed after PDF review. Prepare it again." };
+  const checked = await invoicePdfForReview({
+    hubspotInvoiceId: draft.hubspotInvoiceId,
+    number: snap.number,
+    title: draft.title,
+    totalCents: draft.totalCents,
+    dueDate: snap.dueDate,
+    viewUrl: snap.viewUrl,
+    pdfUrl: snap.pdfUrl,
+    lines,
+    destType: draft.groupType === "PROJECT" ? "PROJECT" : "BUILDING",
+    destId: draft.groupId,
+    link: "",
+  });
+  return checked.pdf ? { pdf: checked.pdf, number: snap.number! } : { error: checked.error };
 }
 
 /** Marks each item Billed, with the same follow-ups as the Billing page. Never moves a Paid item back. */
@@ -520,13 +675,17 @@ export async function discardItemDraft(draftId: string, email: string): Promise<
     prisma.hubSpotUnitInvoice.deleteMany({ where: { hubspotInvoiceId: draft.hubspotInvoiceId } }),
     prisma.hubSpotSovInvoice.deleteMany({ where: { hubspotInvoiceId: draft.hubspotInvoiceId } }),
     prisma.itemInvoiceDraft.update({ where: { id: draftId }, data: { status: "DISCARDED", discardedAt: new Date(), discardedByEmail: email } }),
+    prisma.billableItemClaim.updateMany({
+      where: { hubspotInvoiceId: draft.hubspotInvoiceId, status: "DRAFT" },
+      data: { status: "RELEASED", reason: "The HubSpot draft was discarded." },
+    }),
   ]);
   return { ok: true };
 }
 
 /** Lines of a waiting draft, rebuilt from its links, for the list. */
 export async function loadWaitingItemDrafts() {
-  const drafts = await prisma.itemInvoiceDraft.findMany({ where: { status: "DRAFT" }, orderBy: { createdAt: "asc" } });
+  const drafts = await prisma.itemInvoiceDraft.findMany({ where: { status: { in: ["DRAFT", "PDF_PREPARING", "PDF_READY"] } }, orderBy: { createdAt: "asc" } });
   const ids = drafts.map((d) => d.hubspotInvoiceId);
   const [units, sov] = await Promise.all([
     prisma.hubSpotUnitInvoice.findMany({ where: { hubspotInvoiceId: { in: ids } }, select: { hubspotInvoiceId: true, unitNumber: true, amountCents: true, dueDate: true, invoiceLines: true } }),
