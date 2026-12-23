@@ -63,6 +63,7 @@ function invoiceChips(rows: InvoiceLinkRow[]): UnitInvoiceChip[] {
 export async function loadCommissionRows(): Promise<{
   deals: CommissionDeal[];
   recurring: CommissionRecurring[];
+  representatives: { id: string; name: string }[];
 }> {
   const rules = await loadPayrollRules();
   const [projects, employees, recurringPeriods] = await Promise.all([
@@ -351,5 +352,11 @@ export async function loadCommissionRows(): Promise<{
     };
   });
 
-  return { deals, recurring };
+  return {
+    deals,
+    recurring,
+    representatives: eligibleEmployees
+      .map((employee) => ({ id: employee.id, name: `${employee.firstName} ${employee.lastName}`.trim() }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
 }

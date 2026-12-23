@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:billing": "node --test scripts/billing-delivery-safety.test.mjs scripts/billing-item-lines.test.mjs",
+    "test:commission": "node --test scripts/commission-reporting.test.mjs",
     "test:schedule-notes": "node --test scripts/schedule-note-safety.test.mjs",
     "postinstall": "prisma generate",
     "db:generate": "prisma generate",

@@ -190,6 +190,7 @@ export function FinanceDashboard() {
         <LI><strong>Earned (these dates)</strong>: commission that became due in the selected dates. A deal is due once it and all its change orders are paid, and a janitorial contract month once that month is paid.</LI>
         <LI><strong>Paid (these dates)</strong>: commission marked paid in the selected dates. This is the Commission line in Where the money went (under Office and salaries).</LI>
         <LI><strong>Owed (all time)</strong>: everything earned but not marked paid yet, from any date. It doesn&apos;t change with the dates picked, so it can be more than Earned (for example, commission from July still unpaid while viewing August on).</LI>
+        <LI>Every employee marked Eligible for commission appears in the by-person report, including people with no activity in the selected dates.</LI>
         <LI>A deal or janitorial contract with no salesperson earns no commission (for example, one the owner sold himself).</LI>
       </UL>
 

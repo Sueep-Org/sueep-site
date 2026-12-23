@@ -9,6 +9,7 @@ import { DetailTabs } from "@/app/erp/components/DetailTabs";
 import { PayrollView } from "./PayrollView";
 import { OffshorePayrollView } from "./OffshorePayrollView";
 import { ReimbursementsView, type ReimbursementRow } from "./ReimbursementsView";
+import { includeEligibleCommissionReps } from "@/lib/erp/commissionReporting";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +21,7 @@ export default async function PayrollPage({ searchParams }: PageProps) {
 
   const [{ deals: allRows, recurring: recurringRowsAll }, employees, reimbursements, anchorSetting, payrollRules] = await Promise.all([
     loadCommissionRows(),
-    prisma.employee.findMany({ select: { id: true, firstName: true, lastName: true, status: true } }),
+    prisma.employee.findMany({ select: { id: true, firstName: true, lastName: true, status: true, commissionEligible: true } }),
     prisma.reimbursement.findMany({
       orderBy: { date: "desc" },
       include: { employee: { select: { id: true, firstName: true, lastName: true } } },
@@ -80,7 +81,11 @@ export default async function PayrollPage({ searchParams }: PageProps) {
     groupsByOwner.set(key, group);
   }
 
-  const repGroups = [...groupsByOwner.values()].sort((a, b) => b.totalCommissionCents - a.totalCommissionCents);
+  const eligibleRepresentatives = employees
+    .filter((employee) => employee.commissionEligible)
+    .map((employee) => ({ id: employee.id, name: `${employee.firstName} ${employee.lastName}`.trim() }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const repGroups = includeEligibleCommissionReps([...groupsByOwner.values()], eligibleRepresentatives);
 
   const activeEmployeeOptions = employees
     .filter((e) => e.status === "ACTIVE")

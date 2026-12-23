@@ -11,6 +11,7 @@ import { Button, InfoTip, Modal } from "@/app/erp/components/ui";
 import { UnitInvoiceChips, type UnitInvoiceChip } from "@/app/erp/components/UnitInvoiceChips";
 import { todayEasternKey } from "@/lib/erp/dates";
 import { payPeriodForDay, TWO_WEEKS_MS } from "@/lib/erp/payPeriods";
+import type { CommissionRepGroup } from "@/lib/erp/commissionReporting";
 
 export type CommissionDealRow = {
   projectId: string;
@@ -69,15 +70,7 @@ export type RecurringCommissionRow = {
   invoices: UnitInvoiceChip[];
 };
 
-export type RepGroup = {
-  ownerId: string | null;
-  ownerName: string;
-  yearRevenueCents: number;
-  totalCommissionCents: number;
-  paidCommissionCents: number;
-  deals: CommissionDealRow[];
-  recurringRows: RecurringCommissionRow[];
-};
+export type RepGroup = CommissionRepGroup<CommissionDealRow, RecurringCommissionRow>;
 
 type PaidFilter = "all" | "paid" | "unpaid";
 type SortKey = "date" | "margin" | "commission";

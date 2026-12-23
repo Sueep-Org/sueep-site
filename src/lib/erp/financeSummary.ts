@@ -233,7 +233,11 @@ export type FinanceSummary = {
   /** Earliest start ("YYYY-MM-DD") of an Active janitorial contract that hasn't started yet. */
   nextContractStartKey: string | null;
   /** Commission items, all dates (the Finance tab filters them to its dates). */
-  commission: { earned: CommissionItem[]; paid: CommissionItem[] };
+  commission: {
+    earned: CommissionItem[];
+    paid: CommissionItem[];
+    representatives: { id: string; name: string }[];
+  };
   warnings: {
     /** Completed jobs left out because they have no contract value. */
     noContractValue: GapItem[];
@@ -1072,7 +1076,11 @@ export async function computeFinanceSummary(anchor: FinanceAnchor = "completed",
       .filter((k): k is string => k != null && k > todayKey)
       .sort()[0] ?? null,
     warnings,
-    commission: { earned: commissionEarned, paid: commissionPaid },
+    commission: {
+      earned: commissionEarned,
+      paid: commissionPaid,
+      representatives: commissionRows.representatives,
+    },
   };
 }
 

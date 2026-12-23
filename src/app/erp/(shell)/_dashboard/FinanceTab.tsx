@@ -22,6 +22,7 @@ import {
   type GapItem,
   type CommissionItem,
 } from "@/lib/erp/financeSummary";
+import { summarizeCommissionPeople } from "@/lib/erp/commissionReporting";
 
 const HELP_HREF = "/erp/help/finance/finance-dashboard";
 
@@ -349,22 +350,14 @@ function CategoryJobs({ label, jobs }: { label: string; jobs: FinanceJob[] }) {
 /** Revenue and costs side by side per month (or year), oldest first, with
  * net profit under each. Exact numbers on hover and in the table below. */
 /** Commission earned and paid in the dates, and owed right now, by person. */
-function CommissionCard({ earned, paid, owedAll, periodLabel }: { earned: CommissionItem[]; paid: CommissionItem[]; owedAll: CommissionItem[]; periodLabel: string }) {
-  type Person = { key: string; name: string; unassigned: boolean; earned: number; paid: number; owed: number };
-  const people = new Map<string, Person>();
-  const personOf = (item: CommissionItem) => {
-    const key = item.personId ?? "unassigned";
-    let p = people.get(key);
-    if (!p) {
-      p = { key, name: item.personName ?? "No salesperson set", unassigned: !item.personId, earned: 0, paid: 0, owed: 0 };
-      people.set(key, p);
-    }
-    return p;
-  };
-  for (const i of earned) personOf(i).earned += i.cents;
-  for (const i of paid) personOf(i).paid += i.cents;
-  for (const i of owedAll) personOf(i).owed += i.cents;
-  const rows = [...people.values()].sort((a, b) => b.owed - a.owed || b.earned - a.earned);
+function CommissionCard({ earned, paid, owedAll, periodLabel, representatives }: {
+  earned: CommissionItem[];
+  paid: CommissionItem[];
+  owedAll: CommissionItem[];
+  periodLabel: string;
+  representatives: { id: string; name: string }[];
+}) {
+  const rows = summarizeCommissionPeople(earned, paid, owedAll, representatives);
   const sum = (list: CommissionItem[]) => list.reduce((s, i) => s + i.cents, 0);
   const totals = [
     { label: "Earned (these dates)", cents: sum(earned), hint: `Commission that became due in ${periodLabel}: a deal once it and its change orders are paid, a janitorial month once it's paid` },
@@ -933,6 +926,7 @@ export async function FinanceTab({ period: periodParam, by }: { period: string |
         paid={summary.commission.paid.filter((i) => inView(i.dayKey))}
         owedAll={summary.commission.earned.filter((i) => !i.paid)}
         periodLabel={periodLabel}
+        representatives={summary.commission.representatives}
       />
 
       {!isSingle && <TrendCard rows={rows} isAll={isAll} />}
