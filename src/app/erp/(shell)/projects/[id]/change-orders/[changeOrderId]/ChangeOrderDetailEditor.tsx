@@ -460,8 +460,8 @@ export function ChangeOrderDetailEditor({
           </Link>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <h1 className="text-xl font-semibold text-gray-900">{title}</h1>
-            <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_COLORS[status]}`}>
-              {status}
+            <span className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-semibold uppercase ${STATUS_COLORS[data.status]}`}>
+              {data.status}
             </span>
           </div>
           <div className="mt-1">
@@ -514,6 +514,11 @@ export function ChangeOrderDetailEditor({
                       </option>
                     ))}
                   </select>
+                  {status !== data.status ? (
+                    <p className="mt-1 text-xs text-amber-700" role="status">
+                      This change is not saved yet. Click Save changes to persist the {changeOrderStatusLabel(status)} status.
+                    </p>
+                  ) : null}
                 </div>
                 {needsNote ? (
                   <div className="sm:col-span-2 lg:col-span-3">

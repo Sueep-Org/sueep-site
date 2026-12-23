@@ -372,6 +372,8 @@ test("simultaneous HubSpot draft requests reserve source work before provider in
 test("change orders cannot be completed or billed before approval", () => {
   const { canCompleteChangeOrder } = loadChangeOrderStatus();
   const route = read("src/app/api/erp/projects/[id]/change-orders/[changeOrderId]/route.ts");
+  const editor = read("src/app/erp/(shell)/projects/[id]/change-orders/[changeOrderId]/ChangeOrderDetailEditor.tsx");
+  const schedulePopover = read("src/app/erp/(shell)/schedule/CoDayPopover.tsx");
   assert.equal(canCompleteChangeOrder("DRAFT"), false);
   assert.equal(canCompleteChangeOrder("SUBMITTED"), false);
   assert.equal(canCompleteChangeOrder("REJECTED"), false);
@@ -381,4 +383,10 @@ test("change orders cannot be completed or billed before approval", () => {
   assert.equal(canCompleteChangeOrder("COMPLETED"), true);
   assert.match(route, /canCompleteChangeOrder\(existing\.status\)/);
   assert.match(route, /Approve this change order before marking it complete or ready to bill/);
+  assert.match(route, /where: \{ id: changeOrderId, projectId: id \}/);
+  assert.match(editor, /STATUS_COLORS\[data\.status\][\s\S]*?\{data\.status\}/);
+  assert.match(editor, /This change is not saved yet/);
+  assert.match(editor, /router\.refresh\(\)/);
+  assert.match(schedulePopover, /Approve this change order on its details page and save the status/);
+  assert.match(schedulePopover, /disabled=\{completing \|\| !canCompleteChangeOrder\(co\.status\)\}/);
 });

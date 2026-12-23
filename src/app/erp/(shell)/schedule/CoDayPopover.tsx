@@ -1,6 +1,6 @@
 "use client";
 
-import { changeOrderStatusLabel } from "@/lib/erp/changeOrderStatus";
+import { canCompleteChangeOrder, changeOrderStatusLabel } from "@/lib/erp/changeOrderStatus";
 import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -1057,6 +1057,11 @@ export function CoDayPopover({
         {completeError ? (
           <p className="mt-2.5 text-[10px] text-red-500">{completeError}</p>
         ) : null}
+        {!canCompleteChangeOrder(co.status) ? (
+          <p className="mt-2.5 text-[10px] text-red-500" role="alert">
+            Approve this change order on its details page and save the status before marking it complete or ready to bill.
+          </p>
+        ) : null}
         {takeOffError ? (
           <p className="mt-2.5 text-[10px] text-red-500">{takeOffError}</p>
         ) : null}
@@ -1098,7 +1103,7 @@ export function CoDayPopover({
             <button
               type="button"
               onClick={() => void handleMarkComplete()}
-              disabled={completing}
+              disabled={completing || !canCompleteChangeOrder(co.status)}
               className="rounded border border-emerald-600 px-2 py-1 text-[10px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
             >
               {completing ? "Saving…" : "Mark whole change order complete"}
