@@ -19,9 +19,9 @@ export default async function PayrollPage({ searchParams }: PageProps) {
   const auth = await getErpAuth();
   if (!auth || !canSeeFinancials(auth.role)) redirect("/erp");
 
-  const [{ deals: allRows, recurring: recurringRowsAll }, employees, reimbursements, anchorSetting, payrollRules] = await Promise.all([
+  const [{ deals: allRows, recurring: recurringRowsAll, representatives }, employees, reimbursements, anchorSetting, payrollRules] = await Promise.all([
     loadCommissionRows(),
-    prisma.employee.findMany({ select: { id: true, firstName: true, lastName: true, status: true, commissionEligible: true } }),
+    prisma.employee.findMany({ select: { id: true, firstName: true, lastName: true, status: true } }),
     prisma.reimbursement.findMany({
       orderBy: { date: "desc" },
       include: { employee: { select: { id: true, firstName: true, lastName: true } } },
@@ -81,11 +81,7 @@ export default async function PayrollPage({ searchParams }: PageProps) {
     groupsByOwner.set(key, group);
   }
 
-  const eligibleRepresentatives = employees
-    .filter((employee) => employee.commissionEligible)
-    .map((employee) => ({ id: employee.id, name: `${employee.firstName} ${employee.lastName}`.trim() }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const repGroups = includeEligibleCommissionReps([...groupsByOwner.values()], eligibleRepresentatives);
+  const repGroups = includeEligibleCommissionReps([...groupsByOwner.values()], representatives);
 
   const activeEmployeeOptions = employees
     .filter((e) => e.status === "ACTIVE")

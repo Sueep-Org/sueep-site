@@ -3,6 +3,17 @@ export type CommissionRepresentative = {
   name: string;
 };
 
+export type CommissionEmployee = CommissionRepresentative & {
+  commissionEligible: boolean;
+};
+
+export function eligibleCommissionRepresentatives(employees: CommissionEmployee[]): CommissionRepresentative[] {
+  return employees
+    .filter((employee) => employee.commissionEligible)
+    .map(({ id, name }) => ({ id, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export type CommissionRepGroup<TDeal, TRecurring> = {
   ownerId: string | null;
   ownerName: string;

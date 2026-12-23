@@ -9,14 +9,24 @@ const js = ts.transpileModule(source, {
 }).outputText;
 const loaded = { exports: {} };
 new Function("module", "exports", js)(loaded, loaded.exports);
-const { includeEligibleCommissionReps, summarizeCommissionPeople } = loaded.exports;
+const { eligibleCommissionRepresentatives, includeEligibleCommissionReps, summarizeCommissionPeople } = loaded.exports;
 
 const representatives = [
-  { id: "nick", name: "Nick Wehr" },
+  { id: "brandon", name: "Brandon Odonnell" },
   { id: "jeremy", name: "Jeremy Curry" },
   { id: "jerrel", name: "Jerrel Miller" },
-  { id: "brandon", name: "Brandon Odonnell" },
+  { id: "nick", name: "Nick Wehr" },
 ];
+
+test("commission list includes only eligible employees and sorts them consistently", () => {
+  assert.deepEqual(eligibleCommissionRepresentatives([
+    { id: "brandon", name: "Brandon Odonnell", commissionEligible: true },
+    { id: "inactive", name: "Ineligible Employee", commissionEligible: false },
+    { id: "nick", name: "Nick Wehr", commissionEligible: true },
+    { id: "jeremy", name: "Jeremy Curry", commissionEligible: true },
+    { id: "jerrel", name: "Jerrel Miller", commissionEligible: true },
+  ]), representatives);
+});
 
 test("commission report includes every eligible representative without duplicating activity", () => {
   const nickDeal = { projectId: "project-1" };
@@ -73,10 +83,27 @@ test("finance commission report lists eligible reps and retains independent tota
   assert.deepEqual(
     rows.filter((row) => row.key !== "nick").map(({ name, earned, paid, owed }) => ({ name, earned, paid, owed })),
     [
+      { name: "Brandon Odonnell", earned: 0, paid: 0, owed: 0 },
       { name: "Jeremy Curry", earned: 0, paid: 0, owed: 0 },
       { name: "Jerrel Miller", earned: 0, paid: 0, owed: 0 },
-      { name: "Brandon Odonnell", earned: 0, paid: 0, owed: 0 },
     ],
   );
   assert.equal(rows.reduce((sum, row) => sum + row.earned, 0), 5_000);
+});
+
+test("eligibility migration aborts on missing or duplicate normalized employee matches", () => {
+  const migration = fs.readFileSync(new URL("../prisma/migrations/20261223090000_enable_commission_representatives/migration.sql", import.meta.url), "utf8");
+  assert.match(migration, /SELECT COUNT\(\*\) INTO match_count/);
+  assert.match(migration, /IF match_count <> 1 THEN\s+RAISE EXCEPTION/);
+  assert.match(migration, /SET "commissionEligible" = TRUE/);
+  assert.doesNotMatch(migration, /SET "(?:commissionRate|commissionPaidAt|status)"/);
+});
+
+test("Compensation and Finance consume the same commission representative list", () => {
+  const payroll = fs.readFileSync(new URL("../src/app/erp/(shell)/payroll/page.tsx", import.meta.url), "utf8");
+  const rows = fs.readFileSync(new URL("../src/lib/erp/commissionRows.ts", import.meta.url), "utf8");
+  const finance = fs.readFileSync(new URL("../src/lib/erp/financeSummary.ts", import.meta.url), "utf8");
+  assert.match(payroll, /loadCommissionRows\(\)[\s\S]*representatives/);
+  assert.match(rows, /eligibleCommissionRepresentatives\(employees\.map/);
+  assert.match(finance, /representatives: commissionRows\.representatives/);
 });

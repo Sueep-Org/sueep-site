@@ -13,6 +13,7 @@ import type { CommissionDealRow, RecurringCommissionRow } from "@/app/erp/(shell
 import type { UnitInvoiceChip } from "@/app/erp/components/UnitInvoiceChips";
 import { invoiceKey } from "./invoiceLinkSource";
 import { loadPayrollRules } from "./payrollRulesServer";
+import { eligibleCommissionRepresentatives } from "./commissionReporting";
 
 export type CommissionDeal = CommissionDealRow & { ownerId: string | null; year: number };
 export type CommissionRecurring = RecurringCommissionRow & { ownerId: string | null; ownerName: string | null; year: number };
@@ -125,7 +126,10 @@ export async function loadCommissionRows(): Promise<{
         },
       },
     }),
-    prisma.employee.findMany({ where: { commissionEligible: true }, select: { id: true, email: true, firstName: true, lastName: true, status: true } }),
+    prisma.employee.findMany({
+      where: { commissionEligible: true },
+      select: { id: true, email: true, firstName: true, lastName: true, status: true, commissionEligible: true },
+    }),
     prisma.recurringContractPeriod.findMany({
       include: {
         recurringContract: {
@@ -137,7 +141,12 @@ export async function loadCommissionRows(): Promise<{
   ]);
 
   // Only people ticked Eligible for commission on their profile.
-  const eligibleEmployees = employees;
+  const representatives = eligibleCommissionRepresentatives(employees.map((employee) => ({
+    id: employee.id,
+    name: `${employee.firstName} ${employee.lastName}`.trim(),
+    commissionEligible: employee.commissionEligible,
+  })));
+  const eligibleEmployees = employees.filter((employee) => employee.commissionEligible);
   const employeeById = new Map(eligibleEmployees.map((e) => [e.id, e]));
   const nameOf = (id: string | null) => {
     const e = id ? employeeById.get(id) : null;
@@ -355,8 +364,6 @@ export async function loadCommissionRows(): Promise<{
   return {
     deals,
     recurring,
-    representatives: eligibleEmployees
-      .map((employee) => ({ id: employee.id, name: `${employee.firstName} ${employee.lastName}`.trim() }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
+    representatives,
   };
 }
