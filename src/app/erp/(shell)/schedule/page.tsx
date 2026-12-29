@@ -51,6 +51,7 @@ import { dayCheckInKey, loadDayCheckIns } from "@/lib/erp/subCheckIns";
 import { ScheduleCalendarTabs } from "./ScheduleCalendarTabs";
 import { JanitorialCalendar } from "./JanitorialCalendar";
 import { ManagementCalendar } from "./ManagementCalendar";
+import { EmployeeTimeOffRequest } from "./EmployeeTimeOffRequest";
 import { ProjectGantt } from "./ProjectGantt";
 import { MasterCalendar, type MasterProject } from "./MasterCalendar";
 import { statusesByUid } from "@/lib/erp/scheduleConfirmations";
@@ -76,6 +77,27 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   const auth = await getErpAuth();
   // Sales and Estimation see the tab too, read-only with only the Bids category.
   const showManagement = canSeeBidCalendar(auth?.role ?? "EMPLOYEE");
+  const selfServiceEmployee =
+    auth?.role === "EMPLOYEE"
+      ? await prisma.employee.findFirst({
+          where: { email: { equals: auth.email, mode: "insensitive" } },
+          select: {
+            id: true,
+            status: true,
+            timeOff: {
+              orderBy: { startDate: "desc" },
+              select: {
+                id: true,
+                startDate: true,
+                endDate: true,
+                type: true,
+                notes: true,
+                status: true,
+              },
+            },
+          },
+        })
+      : null;
   const managementReadOnly = !canManageManagementCalendar(
     auth?.role ?? "EMPLOYEE",
   );
@@ -1350,6 +1372,18 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       </div>
 
       <ScheduleCalendarTabs active="projects" showManagement={showManagement} />
+
+      {auth?.role === "EMPLOYEE" ? (
+        <EmployeeTimeOffRequest
+          employeeId={selfServiceEmployee?.id ?? null}
+          profileActive={selfServiceEmployee?.status === "ACTIVE"}
+          initialEntries={(selfServiceEmployee?.timeOff ?? []).map((entry) => ({
+            ...entry,
+            startDate: entry.startDate.toISOString(),
+            endDate: entry.endDate.toISOString(),
+          }))}
+        />
+      ) : null}
 
       {/* Project Schedule */}
       <SubStaffProvider

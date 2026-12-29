@@ -10,6 +10,7 @@ import {
   parseLimitOverride,
 } from "@/lib/erp/timeOff";
 import { getErpAuth } from "@/lib/erpAuth";
+import { canRequestOwnEmployeeTimeOff } from "@/lib/erp/employeeTimeOffAccess";
 import { sendEmail, buildTimeOffLoggedEmail } from "@/lib/email";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -17,8 +18,12 @@ type Ctx = { params: Promise<{ id: string }> };
 export async function POST(req: Request, ctx: Ctx) {
   const { id } = await ctx.params;
   const auth = await getErpAuth();
-  const employee = await prisma.employee.findUnique({ where: { id }, select: { id: true, firstName: true, lastName: true } });
+  if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const employee = await prisma.employee.findUnique({ where: { id }, select: { id: true, firstName: true, lastName: true, email: true, status: true } });
   if (!employee) return NextResponse.json({ error: "Employee not found" }, { status: 404 });
+  if (auth.role === "EMPLOYEE" && !canRequestOwnEmployeeTimeOff(auth, employee)) {
+    return NextResponse.json({ error: "You can only request time off for your own active employee profile." }, { status: 403 });
+  }
 
   let body: Record<string, unknown>;
   try {
