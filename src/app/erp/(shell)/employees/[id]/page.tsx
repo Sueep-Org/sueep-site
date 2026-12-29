@@ -18,7 +18,8 @@ import { PAID_TIME_OFF_DAYS_PER_YEAR, erpRoleForEmail, timeOffReviewBlock } from
 import { ConvertToContractorButton } from "./ConvertToContractorButton";
 import { LABOR_PAGE_SIZE } from "./laborPagination";
 import { loadEmployeeJanitorialLabor } from "@/lib/erp/employeeJanitorialLabor";
-import { getErpAuth, canEditPayInfo, canViewSsn, canManageJanitorial } from "@/lib/erpAuth";
+import { getErpAuth, canEditPayInfo, canEditEmployeeCompensation, canViewSsn, canManageJanitorial } from "@/lib/erpAuth";
+import { commissionSettingOn, type EmployeeCommissionSetting } from "@/lib/erp/employeeCommission";
 import { HEALTH_SHARE_SETTING_KEY, parseHealthSharePct } from "@/lib/erp/healthCost";
 import { loadPayrollRules } from "@/lib/erp/payrollRulesServer";
 import { valueOn } from "@/lib/erp/datedSettings";
@@ -37,6 +38,7 @@ export default async function EmployeeDetailPage({ params }: PageProps) {
   const { id } = await params;
   const auth = await getErpAuth();
   const canSeePay = canEditPayInfo(auth?.role ?? "EMPLOYEE");
+  const canEditCompensation = canEditEmployeeCompensation(auth?.role ?? "EMPLOYEE");
   const canSeeSsn = canViewSsn(auth?.role ?? "EMPLOYEE");
   const canManageClockLink = canManageJanitorial(auth?.role ?? "EMPLOYEE");
   const employee = await prisma.employee.findUnique({
@@ -48,10 +50,20 @@ export default async function EmployeeDetailPage({ params }: PageProps) {
       timeOff: { orderBy: { startDate: "desc" } },
       contractor: { select: { id: true } },
       payRates: { orderBy: { effectiveFrom: "desc" } },
+      commissionSettings: { orderBy: { effectiveFrom: "asc" } },
       healthCoverages: { orderBy: { startDate: "desc" } },
     },
   });
   if (!employee) notFound();
+  const commissionSetting = commissionSettingOn(
+    employee.commissionSettings.map((setting) => ({
+      effectiveFrom: setting.effectiveFrom.toISOString().slice(0, 10),
+      commissionEligible: setting.commissionEligible,
+      commissionRateBps: setting.commissionRateBps,
+    })) satisfies EmployeeCommissionSetting[],
+    todayEasternKey(),
+    employee.commissionEligible,
+  );
 
   // Health insurance, view only here (changed on Payroll > gear > Health
   // insurance). Only for viewers who can see pay.
@@ -267,6 +279,7 @@ export default async function EmployeeDetailPage({ params }: PageProps) {
               employeeId={employee.id}
               yearHours={valueOn((await loadPayrollRules()).yearHours, todayEasternKey())}
               canSeePay={canSeePay}
+              canEditCompensation={canEditCompensation}
               payHistory={canSeePay ? employee.payRates.map((r) => ({
                 effectiveFrom: r.effectiveFrom.toISOString().slice(0, 10),
                 payType: r.payType,
@@ -303,7 +316,8 @@ export default async function EmployeeDetailPage({ params }: PageProps) {
                 offshoreMonthlyRateCents: canSeePay ? employee.offshoreMonthlyRateCents : null,
                 isJanitorialContract: employee.isJanitorialContract,
                 onAdpPayroll: employee.onAdpPayroll,
-                commissionEligible: employee.commissionEligible,
+                commissionEligible: commissionSetting.commissionEligible,
+                commissionRateBps: commissionSetting.commissionRateBps,
               }}
               janitorialSchedule={janitorialPatterns.map((p) => ({
                 id: p.id,

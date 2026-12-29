@@ -23,6 +23,7 @@ export type CommissionDealRow = {
   contractValueCents: number;
   marginCents: number | null;
   commissionCents: number;
+  commissionRateBps: number | null;
   paidAt: string | null;
   /** HubSpot invoices linked to this row's lines (unit turn, SOV items, change orders). */
   invoices: UnitInvoiceChip[];
@@ -65,6 +66,7 @@ export type RecurringCommissionRow = {
   /** 0-based month index of the contract this period falls in — drives the 5% / 2% / $0 tier. */
   monthIndex: number;
   commissionCents: number;
+  commissionRateBps: number | null;
   paidAt: string | null;
   /** HubSpot invoices linked to this month on the building's Invoices & Quotes tab. */
   invoices: UnitInvoiceChip[];
@@ -92,7 +94,8 @@ function formatMonth(iso: string): string {
 /** Commission rules from Settings, with their start dates, for the labels below. */
 const RulesContext = createContext<{ rules: PayrollRules; yearEndKey: string }>({ rules: DEFAULT_PAYROLL_RULES, yearEndKey: "" });
 
-function recurringTierLabel(monthIndex: number, periodStart: string, rules: PayrollRules): string {
+function recurringTierLabel(monthIndex: number, periodStart: string, rules: PayrollRules, commissionRateBps: number | null): string {
+  if (commissionRateBps !== null) return `${(commissionRateBps / 100).toFixed(commissionRateBps % 100 ? 2 : 0)}% employee rate`;
   const rate = recurringRateOn(rules, periodStart.slice(0, 10), monthIndex);
   const yearLabel = monthIndex < 12 ? "Year 1" : monthIndex < 24 ? "Year 2" : "Year 3+";
   return `${yearLabel} · ${rate > 0 ? `${(rate * 100).toFixed(0)}%` : "$0"}`;
@@ -576,7 +579,9 @@ function CombinedRowTr({
           {d.marginCents == null ? "-" : centsToDollars(d.marginCents)}
         </td>
         <td className="px-3 py-2 text-right tabular-nums text-gray-500">
-          {marginPct == null || tier == null ? "-" : `${marginPct.toFixed(0)}% → ${(tier.baseRate * 100).toFixed(0)}%`}
+          {d.commissionRateBps !== null
+            ? `${(d.commissionRateBps / 100).toFixed(d.commissionRateBps % 100 ? 2 : 0)}% employee rate`
+            : marginPct == null || tier == null ? "-" : `${marginPct.toFixed(0)}% → ${(tier.baseRate * 100).toFixed(0)}%`}
         </td>
         <td className="px-3 py-2 text-right tabular-nums font-medium text-gray-900">{centsToDollars(d.commissionCents)}</td>
         {showPaid && (
@@ -608,7 +613,7 @@ function CombinedRowTr({
       <td className="px-3 py-2 text-right tabular-nums text-gray-500">{formatMonth(r.periodStart)}</td>
       <td className="px-3 py-2 text-right tabular-nums text-gray-700">{centsToDollars(r.monthlyRateCents)}</td>
       <td className="px-3 py-2 text-right tabular-nums text-gray-400">-</td>
-      <td className="px-3 py-2 text-right tabular-nums text-gray-500">{recurringTierLabel(r.monthIndex, r.periodStart, rules)}</td>
+      <td className="px-3 py-2 text-right tabular-nums text-gray-500">{recurringTierLabel(r.monthIndex, r.periodStart, rules, r.commissionRateBps)}</td>
       <td className="px-3 py-2 text-right tabular-nums font-medium text-gray-900">{centsToDollars(r.commissionCents)}</td>
       {showPaid && (
         <td className="px-3 py-2">

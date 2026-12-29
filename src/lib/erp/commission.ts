@@ -1,6 +1,7 @@
 import { utcDateKey } from "./dates";
 import { valueOn } from "./datedSettings";
 import { marginTierOn, recurringRateOn, type PayrollRules } from "./payrollRules";
+import { commissionAtEmployeeRate } from "./employeeCommission";
 
 /**
  * Sales comp plan for one-time project deals. Recurring janitorial
@@ -18,6 +19,8 @@ export type CommissionDealInput = {
   contractValueCents: number;
   marginPercent: number;
   ownerId: string | null;
+  /** Optional per-employee override; null keeps the shared margin-tier plan. */
+  commissionRateBps?: number | null;
   /** Only used to bucket a deal into a calendar year and to order deals within it. */
   date: Date;
 };
@@ -77,7 +80,9 @@ export function computeCommissionCentsByDeal(
           Math.min(e.contractValueCents, valueOn(rules.acceleratorCents, day) - cumulativeCents)
         );
         const overThresholdCents = e.contractValueCents - underThresholdCents;
-        const commissionForDeal = Math.round(underThresholdCents * tier.baseRate + overThresholdCents * tier.acceleratorRate);
+        const commissionForDeal = e.commissionRateBps == null
+          ? Math.round(underThresholdCents * tier.baseRate + overThresholdCents * tier.acceleratorRate)
+          : commissionAtEmployeeRate(e.contractValueCents, e.commissionRateBps)!;
         result.set(e.id, commissionForDeal);
       }
       cumulativeCents += e.contractValueCents;
@@ -94,7 +99,14 @@ export function computeCommissionCentsByDeal(
  * contract's first billed month. monthlyRateCents is the period's snapshotted
  * rate, not necessarily the contract's current live rate.
  */
-export function computeRecurringCommissionCents(monthlyRateCents: number, monthIndex: number, periodStartKey: string, rules: PayrollRules): number {
+export function computeRecurringCommissionCents(
+  monthlyRateCents: number,
+  monthIndex: number,
+  periodStartKey: string,
+  rules: PayrollRules,
+  commissionRateBps?: number | null,
+): number {
+  if (commissionRateBps != null) return commissionAtEmployeeRate(monthlyRateCents, commissionRateBps)!;
   return Math.round(monthlyRateCents * recurringRateOn(rules, periodStartKey, monthIndex));
 }
 

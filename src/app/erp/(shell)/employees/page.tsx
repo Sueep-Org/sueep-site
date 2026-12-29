@@ -9,7 +9,7 @@ import {
   backgroundCheckLabel,
   type BackgroundCheckStatus,
 } from "@/lib/erp/employees";
-import { getErpAuth, canSeeFinancials, canEditPayInfo } from "@/lib/erpAuth";
+import { getErpAuth, canSeeFinancials, canEditPayInfo, canEditEmployeeCompensation } from "@/lib/erpAuth";
 import { NewEmployeeForm } from "./NewEmployeeForm";
 import { EmployeesFilterBar } from "./EmployeesFilterBar";
 import { DownloadEmployeesCsvButton, type EmployeeCsvRow } from "./DownloadEmployeesCsvButton";
@@ -121,6 +121,7 @@ export default async function EmployeesPage({ searchParams }: PageProps) {
   const auth = await getErpAuth();
   if (!auth || !canSeeFinancials(auth.role)) redirect("/erp");
   const canSeePay = canEditPayInfo(auth.role);
+  const canEditCompensation = canEditEmployeeCompensation(auth.role);
 
   const qp = await searchParams;
   const nameFilter = firstValue(qp.name).trim().toLowerCase();
@@ -322,7 +323,7 @@ export default async function EmployeesPage({ searchParams }: PageProps) {
               sortDir={sortDir}
             />
             <DownloadEmployeesCsvButton rows={csvRows} includePay={canSeePay} />
-            <NewEmployeeForm />
+            <NewEmployeeForm canEditCompensation={canEditCompensation} />
           </div>
         </div>
       </div>

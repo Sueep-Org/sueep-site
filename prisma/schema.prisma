@@ -1941,6 +1941,7 @@ model Employee {
   documents                    EmployeeDocument[]
   backgroundCheckEvents        EmployeeBackgroundCheckEvent[]
   payRates                     EmployeePayRate[]
+  commissionSettings           EmployeeCommissionSetting[]
   healthCoverages              HealthCoverage[]
   manualHours                  ManualHoursEntry[]
   manualHoursRepeats           ManualHoursRepeat[]
@@ -2017,6 +2018,28 @@ model EmployeePayRate {
   offshoreMonthlyRateCents Int?
   /// Email of the ERP user who made the change, null for the initial backfill
   changedBy                String?
+
+  @@unique([employeeId, effectiveFrom])
+  @@index([employeeId])
+}
+
+/// Per-employee commission eligibility and optional fixed commission rate.
+/// A null rate continues using the shared margin/recurring commission rules.
+/// Changes are effective-dated so existing commission periods retain their
+/// prior configuration; changedBy is the ERP user who made the change.
+model EmployeeCommissionSetting {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  effectiveFrom       DateTime
+  commissionEligible Boolean @default(false)
+  /// Basis points: 5000 is 50.00%. Null means use the shared commission rules.
+  commissionRateBps Int?
+  changedBy          String?
 
   @@unique([employeeId, effectiveFrom])
   @@index([employeeId])

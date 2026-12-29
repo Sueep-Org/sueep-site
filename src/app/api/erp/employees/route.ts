@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { evaluateEmployeeCompliance } from "@/lib/erp/employees";
-import { getErpAuth } from "@/lib/erpAuth";
+import { getErpAuth, canEditEmployeeCompensation } from "@/lib/erpAuth";
 import { recordInitialPay } from "@/lib/erp/payRates";
 import { parseDate } from "@/lib/erp/dates";
 import { parseHourlyPayCents } from "@/lib/erp/money";
@@ -33,6 +33,9 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
+  const auth = await getErpAuth();
+  if (!auth) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const canSetInitialCompensation = canEditEmployeeCompensation(auth.role);
 
   const firstName = String(body.firstName || "").trim();
   const lastName = String(body.lastName || "").trim();
@@ -66,24 +69,23 @@ export async function POST(req: Request) {
   if (body.hireDate !== undefined && hireDate === undefined) {
     return NextResponse.json({ error: "Invalid hireDate" }, { status: 400 });
   }
-  const payTypeRaw = String(body.payType || "HOURLY").toUpperCase();
+  const payTypeRaw = canSetInitialCompensation ? String(body.payType || "HOURLY").toUpperCase() : "HOURLY";
   const payType = payTypeRaw === "SALARY" ? "SALARY" : "HOURLY";
 
-  const hourlyPayCents = parseHourlyPayCents(body.hourlyPay);
-  if (body.hourlyPay !== undefined && hourlyPayCents === undefined) {
+  const hourlyPayCents = canSetInitialCompensation ? parseHourlyPayCents(body.hourlyPay) : null;
+  if (canSetInitialCompensation && body.hourlyPay !== undefined && hourlyPayCents === undefined) {
     return NextResponse.json({ error: "Invalid hourlyPay" }, { status: 400 });
   }
-  const annualSalaryCents = parseHourlyPayCents(body.annualSalary);
-  if (body.annualSalary !== undefined && annualSalaryCents === undefined) {
+  const annualSalaryCents = canSetInitialCompensation ? parseHourlyPayCents(body.annualSalary) : null;
+  if (canSetInitialCompensation && body.annualSalary !== undefined && annualSalaryCents === undefined) {
     return NextResponse.json({ error: "Invalid annualSalary" }, { status: 400 });
   }
-  const offshoreMonthlyRateCents = parseHourlyPayCents(body.offshoreMonthlyRate);
-  if (body.offshoreMonthlyRate !== undefined && offshoreMonthlyRateCents === undefined) {
+  const offshoreMonthlyRateCents = canSetInitialCompensation ? parseHourlyPayCents(body.offshoreMonthlyRate) : null;
+  if (canSetInitialCompensation && body.offshoreMonthlyRate !== undefined && offshoreMonthlyRateCents === undefined) {
     return NextResponse.json({ error: "Invalid offshoreMonthlyRate" }, { status: 400 });
   }
 
   try {
-    const auth = await getErpAuth();
     const employee = await prisma.$transaction(async (tx) => {
       const created = await tx.employee.create({
         data: {
@@ -99,13 +101,22 @@ export async function POST(req: Request) {
           status,
           hireDate: hireDate ?? null,
           notes: body.notes ? String(body.notes).trim() : null,
-          isOffshore: Boolean(body.isOffshore),
+          isOffshore: canSetInitialCompensation && Boolean(body.isOffshore),
           offshoreMonthlyRateCents: offshoreMonthlyRateCents ?? null,
-          isJanitorialContract: Boolean(body.isJanitorialContract),
+          isJanitorialContract: canSetInitialCompensation && Boolean(body.isJanitorialContract),
         },
       });
       // Starting pay, so it's on record before anyone changes it.
       await recordInitialPay(tx, created, auth?.email ?? null);
+      await tx.employeeCommissionSetting.create({
+        data: {
+          employeeId: created.id,
+          effectiveFrom: new Date(`${(hireDate ?? created.createdAt).toISOString().slice(0, 10)}T00:00:00.000Z`),
+          commissionEligible: created.commissionEligible,
+          commissionRateBps: null,
+          changedBy: auth?.email ?? null,
+        },
+      });
       return created;
     });
     return NextResponse.json(employee);

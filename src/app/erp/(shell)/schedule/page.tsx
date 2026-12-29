@@ -77,9 +77,8 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   const auth = await getErpAuth();
   // Sales and Estimation see the tab too, read-only with only the Bids category.
   const showManagement = canSeeBidCalendar(auth?.role ?? "EMPLOYEE");
-  const selfServiceEmployee =
-    auth?.role === "EMPLOYEE"
-      ? await prisma.employee.findFirst({
+  const selfServiceEmployee = auth
+    ? await prisma.employee.findFirst({
           where: { email: { equals: auth.email, mode: "insensitive" } },
           select: {
             id: true,
@@ -97,7 +96,18 @@ export default async function SchedulePage({ searchParams }: PageProps) {
             },
           },
         })
-      : null;
+    : null;
+  const timeOffRequestPanel = auth && (auth.role === "EMPLOYEE" || selfServiceEmployee) ? (
+    <EmployeeTimeOffRequest
+      employeeId={selfServiceEmployee?.id ?? null}
+      profileActive={selfServiceEmployee?.status === "ACTIVE"}
+      initialEntries={(selfServiceEmployee?.timeOff ?? []).map((entry) => ({
+        ...entry,
+        startDate: entry.startDate.toISOString(),
+        endDate: entry.endDate.toISOString(),
+      }))}
+    />
+  ) : null;
   const managementReadOnly = !canManageManagementCalendar(
     auth?.role ?? "EMPLOYEE",
   );
@@ -111,6 +121,7 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       <div className="space-y-6">
         <h1 className="text-2xl font-semibold text-gray-900">Schedule</h1>
         <ScheduleCalendarTabs active="management" showManagement />
+        {timeOffRequestPanel}
         <ManagementCalendar readOnly={managementReadOnly} />
       </div>
     );
@@ -124,6 +135,7 @@ export default async function SchedulePage({ searchParams }: PageProps) {
           active="janitorial"
           showManagement={showManagement}
         />
+        {timeOffRequestPanel}
         <JanitorialCalendar initialContractId={contract ?? ""} />
       </div>
     );
@@ -1201,6 +1213,7 @@ export default async function SchedulePage({ searchParams }: PageProps) {
       <div className="space-y-6">
         <h1 className="text-2xl font-semibold text-gray-900">Schedule</h1>
         <ScheduleCalendarTabs active="master" showManagement={showManagement} />
+        {timeOffRequestPanel}
         <MasterCalendar
           projects={masterProjects}
           showManagement={showManagement}
@@ -1373,17 +1386,7 @@ export default async function SchedulePage({ searchParams }: PageProps) {
 
       <ScheduleCalendarTabs active="projects" showManagement={showManagement} />
 
-      {auth?.role === "EMPLOYEE" ? (
-        <EmployeeTimeOffRequest
-          employeeId={selfServiceEmployee?.id ?? null}
-          profileActive={selfServiceEmployee?.status === "ACTIVE"}
-          initialEntries={(selfServiceEmployee?.timeOff ?? []).map((entry) => ({
-            ...entry,
-            startDate: entry.startDate.toISOString(),
-            endDate: entry.endDate.toISOString(),
-          }))}
-        />
-      ) : null}
+      {timeOffRequestPanel}
 
       {/* Project Schedule */}
       <SubStaffProvider

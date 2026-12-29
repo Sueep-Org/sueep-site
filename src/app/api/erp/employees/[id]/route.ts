@@ -1,11 +1,12 @@
 import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getErpAuth, canViewSsn, canEditPayInfo } from "@/lib/erpAuth";
+import { getErpAuth, canViewSsn, canEditEmployeeCompensation } from "@/lib/erpAuth";
 import { recordPayChange, samePay, type PayValues } from "@/lib/erp/payRates";
 import { todayEasternKey, parseDate } from "@/lib/erp/dates";
 import { parseLang } from "@/lib/erp/language";
 import { parseHourlyPayCents } from "@/lib/erp/money";
+import { commissionSettingOn, parseCommissionRateBps } from "@/lib/erp/employeeCommission";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -34,8 +35,34 @@ export async function PATCH(req: Request, ctx: Ctx) {
   }
 
   const auth = await getErpAuth();
+  const compensationFields = [
+    "payType",
+    "hourlyPay",
+    "annualSalary",
+    "isOffshore",
+    "offshoreMonthlyRate",
+    "isJanitorialContract",
+    "onAdpPayroll",
+    "commissionEligible",
+    "commissionRatePercent",
+    "commissionEffectiveFrom",
+  ];
+  if (
+    compensationFields.some((field) => body[field] !== undefined) &&
+    (!auth || !canEditEmployeeCompensation(auth.role))
+  ) {
+    return NextResponse.json({ error: "Only an Admin can change employee compensation." }, { status: 403 });
+  }
 
-  const existing = await prisma.employee.findUnique({ where: { id } });
+  const existing = await prisma.employee.findUnique({
+    where: { id },
+    include: {
+      commissionSettings: {
+        orderBy: { effectiveFrom: "asc" },
+        select: { effectiveFrom: true, commissionEligible: true, commissionRateBps: true },
+      },
+    },
+  });
   if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   const data: Record<string, unknown> = {};
@@ -111,6 +138,49 @@ export async function PATCH(req: Request, ctx: Ctx) {
   const nextPay: PayValues = { ...currentPay, ...payPatch };
   const payChanged = !samePay(currentPay, nextPay);
   const today = todayEasternKey();
+  const commissionSettingRequested = body.commissionEligible !== undefined || body.commissionRatePercent !== undefined;
+  const commissionRateBps = parseCommissionRateBps(body.commissionRatePercent);
+  if (body.commissionRatePercent !== undefined && commissionRateBps === undefined) {
+    return NextResponse.json({ error: "Commission percentage must be between 0 and 100, with up to two decimal places." }, { status: 400 });
+  }
+  if (body.commissionEligible !== undefined && typeof body.commissionEligible !== "boolean") {
+    return NextResponse.json({ error: "Invalid commissionEligible" }, { status: 400 });
+  }
+  const commissionEffectiveFrom = body.commissionEffectiveFrom === undefined
+    ? today
+    : String(body.commissionEffectiveFrom).slice(0, 10);
+  if (commissionSettingRequested) {
+    const commissionDate = new Date(`${commissionEffectiveFrom}T00:00:00.000Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(commissionEffectiveFrom) ||
+      Number.isNaN(commissionDate.getTime()) ||
+      commissionDate.toISOString().slice(0, 10) !== commissionEffectiveFrom
+    ) {
+      return NextResponse.json({ error: "Invalid commission change date" }, { status: 400 });
+    }
+    if (commissionEffectiveFrom !== today) {
+      return NextResponse.json({ error: "Commission changes take effect today and cannot be backdated." }, { status: 400 });
+    }
+  }
+  const currentCommissionAtDate = commissionSettingOn(
+    existing.commissionSettings.map((setting) => ({
+      effectiveFrom: setting.effectiveFrom.toISOString().slice(0, 10),
+      commissionEligible: setting.commissionEligible,
+      commissionRateBps: setting.commissionRateBps,
+    })),
+    commissionEffectiveFrom,
+    existing.commissionEligible,
+  );
+  const nextCommissionEligible = body.commissionEligible === undefined
+    ? currentCommissionAtDate.commissionEligible
+    : body.commissionEligible;
+  const nextCommissionRateBps = body.commissionRatePercent === undefined
+    ? currentCommissionAtDate.commissionRateBps
+    : commissionRateBps ?? null;
+  const commissionSettingChanged = commissionSettingRequested && (
+    currentCommissionAtDate.commissionEligible !== nextCommissionEligible ||
+    currentCommissionAtDate.commissionRateBps !== nextCommissionRateBps
+  );
   let payEffectiveFrom = today;
   if (payChanged && body.payEffectiveFrom) {
     const key = String(body.payEffectiveFrom).slice(0, 10);
@@ -120,10 +190,6 @@ export async function PATCH(req: Request, ctx: Ctx) {
   }
   if (body.isJanitorialContract !== undefined) data.isJanitorialContract = Boolean(body.isJanitorialContract);
   if (body.onAdpPayroll !== undefined) data.onAdpPayroll = Boolean(body.onAdpPayroll);
-  if (body.commissionEligible !== undefined) {
-    if (!auth || !canEditPayInfo(auth.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    data.commissionEligible = Boolean(body.commissionEligible);
-  }
   if (body.bankAccountType !== undefined) data.bankAccountType = body.bankAccountType ? String(body.bankAccountType).trim() : null;
   if (body.bankAccountNumber !== undefined) data.bankAccountNumber = body.bankAccountNumber ? String(body.bankAccountNumber).trim() : null;
   if (body.bankRoutingNumber !== undefined) data.bankRoutingNumber = body.bankRoutingNumber ? String(body.bankRoutingNumber).trim() : null;
@@ -180,6 +246,35 @@ export async function PATCH(req: Request, ctx: Ctx) {
       if (payChanged) {
         await recordPayChange(tx, existing, nextPay, payEffectiveFrom, auth?.email ?? null);
         updated = await tx.employee.findUniqueOrThrow({ where: { id } });
+      }
+      if (commissionSettingChanged) {
+        const effectiveFrom = new Date(`${commissionEffectiveFrom}T00:00:00.000Z`);
+        await tx.employeeCommissionSetting.upsert({
+          where: { employeeId_effectiveFrom: { employeeId: id, effectiveFrom } },
+          create: {
+            employeeId: id,
+            effectiveFrom,
+            commissionEligible: nextCommissionEligible,
+            commissionRateBps: nextCommissionRateBps,
+            changedBy: auth?.email ?? null,
+          },
+          update: {
+            commissionEligible: nextCommissionEligible,
+            commissionRateBps: nextCommissionRateBps,
+            changedBy: auth?.email ?? null,
+          },
+        });
+        const currentCommissionSetting = await tx.employeeCommissionSetting.findFirst({
+          where: { employeeId: id, effectiveFrom: { lte: new Date(`${today}T00:00:00.000Z`) } },
+          orderBy: { effectiveFrom: "desc" },
+          select: { commissionEligible: true },
+        });
+        if (currentCommissionSetting && updated.commissionEligible !== currentCommissionSetting.commissionEligible) {
+          updated = await tx.employee.update({
+            where: { id },
+            data: { commissionEligible: currentCommissionSetting.commissionEligible },
+          });
+        }
       }
       const event = statusChanged
         ? await tx.employeeBackgroundCheckEvent.create({

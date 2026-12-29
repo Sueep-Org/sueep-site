@@ -14,6 +14,8 @@ import type { UnitInvoiceChip } from "@/app/erp/components/UnitInvoiceChips";
 import { invoiceKey } from "./invoiceLinkSource";
 import { loadPayrollRules } from "./payrollRulesServer";
 import { eligibleCommissionRepresentatives } from "./commissionReporting";
+import { commissionAmountForDisplay, commissionSettingOn, type EmployeeCommissionSetting } from "./employeeCommission";
+import { todayEasternKey } from "./dates";
 
 export type CommissionDeal = CommissionDealRow & { ownerId: string | null; year: number };
 export type CommissionRecurring = RecurringCommissionRow & { ownerId: string | null; ownerName: string | null; year: number };
@@ -127,8 +129,18 @@ export async function loadCommissionRows(): Promise<{
       },
     }),
     prisma.employee.findMany({
-      where: { commissionEligible: true },
-      select: { id: true, email: true, firstName: true, lastName: true, status: true, commissionEligible: true },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        status: true,
+        commissionEligible: true,
+        commissionSettings: {
+          orderBy: { effectiveFrom: "asc" },
+          select: { effectiveFrom: true, commissionEligible: true, commissionRateBps: true },
+        },
+      },
     }),
     prisma.recurringContractPeriod.findMany({
       include: {
@@ -144,10 +156,25 @@ export async function loadCommissionRows(): Promise<{
   const representatives = eligibleCommissionRepresentatives(employees.map((employee) => ({
     id: employee.id,
     name: `${employee.firstName} ${employee.lastName}`.trim(),
-    commissionEligible: employee.commissionEligible,
+    commissionEligible: settingFor(employee.id, todayEasternKey()).commissionEligible,
   })));
-  const eligibleEmployees = employees.filter((employee) => employee.commissionEligible);
-  const employeeById = new Map(eligibleEmployees.map((e) => [e.id, e]));
+  const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
+  const commissionHistoryById = new Map(employees.map((employee) => [
+    employee.id,
+    employee.commissionSettings.map((setting) => ({
+      effectiveFrom: setting.effectiveFrom.toISOString().slice(0, 10),
+      commissionEligible: setting.commissionEligible,
+      commissionRateBps: setting.commissionRateBps,
+    })) satisfies EmployeeCommissionSetting[],
+  ]));
+  const settingFor = (employeeId: string, dateKey: string) => commissionSettingOn(
+    commissionHistoryById.get(employeeId) ?? [],
+    dateKey,
+    employeeById.get(employeeId)?.commissionEligible ?? false,
+  );
+  const eligibleEmployeesOn = (dateKey: string) => employees
+    .filter((employee) => settingFor(employee.id, dateKey).commissionEligible)
+    .map(({ id, email, firstName, lastName }) => ({ id, email, firstName, lastName }));
   const nameOf = (id: string | null) => {
     const e = id ? employeeById.get(id) : null;
     return e ? `${e.firstName} ${e.lastName}`.trim() : null;
@@ -213,13 +240,26 @@ export async function loadCommissionRows(): Promise<{
   const commissionRecurringPeriods = recurringPeriods.filter(
     (period) => period.periodStart.getUTCFullYear() >= COMMISSION_MIN_YEAR
   );
+  const payoutSnapshots = await prisma.commissionPayout.findMany({
+    where: {
+      OR: [
+        { sourceType: "PROJECT", sourceId: { in: commissionProjects.map((project) => project.id) } },
+        { sourceType: "RECURRING_PERIOD", sourceId: { in: commissionRecurringPeriods.map((period) => period.id) } },
+      ],
+    },
+    select: { sourceType: true, sourceId: true, amountCents: true, paidAt: true },
+  });
+  const payoutBySource = new Map(payoutSnapshots.map((payout) => [`${payout.sourceType}:${payout.sourceId}`, payout]));
 
   // Combined revenue + cost across each project and its (already-verified-
   // paid, by isCommissionEligible above) change orders, same shared
   // methodology the Projects table and dashboard margin widgets use, so this
   // page never quietly disagrees with them on what a project's real value is.
   const actuals = await computeProjectActualsWithChangeOrders(commissionProjects);
-  const ownerIdByProject = new Map(commissionProjects.map((p) => [p.id, resolveCommissionEmployeeId(p, eligibleEmployees)]));
+  const ownerIdByProject = new Map(commissionProjects.map((project) => {
+    const dateKey = dealDate(project).toISOString().slice(0, 10);
+    return [project.id, resolveCommissionEmployeeId(project, eligibleEmployeesOn(dateKey))] as const;
+  }));
 
   // Recurring janitorial contract commission: one percent for months 1-12,
   // another for 13-24 (Settings, Commission), $0 after — a separate schedule from one-time deals, keyed
@@ -237,7 +277,9 @@ export async function loadCommissionRows(): Promise<{
       if (period.billingStatus !== "PAID") return null;
       // A month's own owner (set when a contract changed hands) beats the contract's.
       const assigned = period.commissionEmployeeId ?? period.recurringContract.commissionEmployeeId;
-      const ownerId = assigned && employeeById.has(assigned) ? assigned : null;
+      const periodStartKey = period.periodStart.toISOString().slice(0, 10);
+      const setting = assigned ? settingFor(assigned, periodStartKey) : null;
+      const ownerId = assigned && setting?.commissionEligible ? assigned : null;
       const monthIndex =
         (period.periodStart.getUTCFullYear() - period.recurringContract.startDate.getUTCFullYear()) * 12 +
         (period.periodStart.getUTCMonth() - period.recurringContract.startDate.getUTCMonth());
@@ -252,8 +294,15 @@ export async function loadCommissionRows(): Promise<{
         // No eligible salesperson means nobody earns commission on it (e.g.
         // a contract the owner sold himself), the same as a one-time deal
         // with no owner in computeCommissionCentsByDeal.
-        commissionCents: ownerId ? computeRecurringCommissionCents(period.amountCents, monthIndex, period.periodStart.toISOString().slice(0, 10), rules) : 0,
-        paidAt: period.commissionPaidAt ? period.commissionPaidAt.toISOString() : null,
+        commissionCents: ownerId
+          ? commissionAmountForDisplay(
+              computeRecurringCommissionCents(period.amountCents, monthIndex, periodStartKey, rules, setting?.commissionRateBps),
+              payoutBySource.get(`RECURRING_PERIOD:${period.id}`) ?? null,
+            )
+          : 0,
+        commissionRateBps: ownerId ? setting?.commissionRateBps ?? null : null,
+        paidAt: payoutBySource.get(`RECURRING_PERIOD:${period.id}`)?.paidAt.toISOString()
+          ?? (period.commissionPaidAt ? period.commissionPaidAt.toISOString() : null),
         invoices: invoiceChips(period.hubspotInvoices),
         ownerId,
         ownerName: nameOf(ownerId),
@@ -278,6 +327,9 @@ export async function loadCommissionRows(): Promise<{
       contractValueCents,
       marginPercent: contractValueCents === 0 ? 0 : (marginCents / contractValueCents) * 100,
       ownerId: ownerIdByProject.get(p.id) ?? null,
+      commissionRateBps: ownerIdByProject.get(p.id)
+        ? settingFor(ownerIdByProject.get(p.id)!, dealDate(p).toISOString().slice(0, 10)).commissionRateBps
+        : null,
       // Must match the `completedAt` precedence below — otherwise a deal can be
       // bucketed into one year while displaying a date from a different year,
       // which looks like a bug in the UI.
@@ -346,8 +398,14 @@ export async function loadCommissionRows(): Promise<{
       buildingName: p.building?.name ?? null,
       contractValueCents: a.contractValueCents ?? p.contractValueCents!,
       marginCents: a.marginCents,
-      commissionCents: commissionCentsByDeal.get(p.id) ?? 0,
-      paidAt: fullyPaid ? p.commissionPaidAt!.toISOString() : null,
+      commissionCents: commissionAmountForDisplay(
+        commissionCentsByDeal.get(p.id) ?? 0,
+        payoutBySource.get(`PROJECT:${p.id}`) ?? null,
+      ),
+      commissionRateBps: ownerId
+        ? settingFor(ownerId, dealDate(p).toISOString().slice(0, 10)).commissionRateBps
+        : null,
+      paidAt: payoutBySource.get(`PROJECT:${p.id}`)?.paidAt.toISOString() ?? (fullyPaid ? p.commissionPaidAt!.toISOString() : null),
       invoices: invoiceChips([...ownTurnInvoices, ...liveLineInvoices.filter((i) => i.projectId === p.id)]),
       uninvoicedLines,
       isUnitTurn: !!p.turnoverRequestId,

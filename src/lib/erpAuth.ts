@@ -54,6 +54,11 @@ export function canEditPayInfo(role: ErpRole): boolean {
   return isPmLevel(role) || role === "SALES";
 }
 
+/** Employee compensation terms (salary, commission eligibility and rate). */
+export function canEditEmployeeCompensation(role: ErpRole): boolean {
+  return role === "ADMIN";
+}
+
 /** Payroll + Offshore Payroll specifically (as opposed to canSeeFinancials,
  * which still includes SALES for Commission/Reimbursements). SALES is
  * excluded here since it shouldn't see payroll or offshore payroll. */

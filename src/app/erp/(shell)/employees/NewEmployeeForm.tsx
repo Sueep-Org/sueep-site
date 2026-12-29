@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 
 const inputCls = "rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900";
 
-export function NewEmployeeForm() {
+export function NewEmployeeForm({ canEditCompensation }: { canEditCompensation: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -76,14 +76,16 @@ export function NewEmployeeForm() {
       hireDate: fd.get("hireDate") || undefined,
       status: fd.get("status") || "ACTIVE",
       notes: fd.get("notes") || undefined,
-      isOffshore: payMode === "OFFSHORE",
-      offshoreMonthlyRate: payMode === "OFFSHORE" ? (fd.get("offshoreMonthlyRate") || undefined) : undefined,
-      isJanitorialContract: payMode === "JANITORIAL",
     };
-    if (payMode !== "OFFSHORE") {
-      payload.payType = payMode === "JANITORIAL" ? "HOURLY" : payMode;
-      payload.hourlyPay = fd.get("hourlyPay") || undefined;
-      payload.annualSalary = payMode === "SALARY" ? (fd.get("annualSalary") || undefined) : undefined;
+    if (canEditCompensation) {
+      payload.isOffshore = payMode === "OFFSHORE";
+      payload.offshoreMonthlyRate = payMode === "OFFSHORE" ? (fd.get("offshoreMonthlyRate") || undefined) : undefined;
+      payload.isJanitorialContract = payMode === "JANITORIAL";
+      if (payMode !== "OFFSHORE") {
+        payload.payType = payMode === "JANITORIAL" ? "HOURLY" : payMode;
+        payload.hourlyPay = fd.get("hourlyPay") || undefined;
+        payload.annualSalary = payMode === "SALARY" ? (fd.get("annualSalary") || undefined) : undefined;
+      }
     }
 
     await submitPayload(payload);
@@ -126,7 +128,7 @@ export function NewEmployeeForm() {
             <input name="email" type="email" placeholder="Email" className={inputCls} />
             <input name="phone" placeholder="Phone" className={inputCls} />
             <input name="role" placeholder="Role" className={inputCls} />
-            <div className="flex flex-col gap-1">
+            {canEditCompensation && <div className="flex flex-col gap-1">
               <div className="flex rounded-md border border-gray-300 overflow-hidden text-sm">
                 <button
                   type="button"
@@ -164,8 +166,8 @@ export function NewEmployeeForm() {
               ) : (
                 <input name="offshoreMonthlyRate" type="number" min="0" step="0.01" placeholder="Fixed monthly rate (e.g. 1200.00)" className={inputCls} />
               )}
-            </div>
-            {payMode === "SALARY" && (
+            </div>}
+            {canEditCompensation && payMode === "SALARY" && (
               <input name="hourlyPay" type="number" min="0" step="0.01" placeholder="Est. hourly rate for labor cost" className={inputCls} />
             )}
             <input name="hireDate" type="date" className={inputCls} />
