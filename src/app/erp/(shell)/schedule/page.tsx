@@ -1386,8 +1386,6 @@ export default async function SchedulePage({ searchParams }: PageProps) {
 
       <ScheduleCalendarTabs active="projects" showManagement={showManagement} />
 
-      {timeOffRequestPanel}
-
       {/* Project Schedule */}
       <SubStaffProvider
         canWaivePhotos={isPmLevel(auth?.role)}
