@@ -79,35 +79,36 @@ export default async function SchedulePage({ searchParams }: PageProps) {
   const showManagement = canSeeBidCalendar(auth?.role ?? "EMPLOYEE");
   const selfServiceEmployee = auth
     ? await prisma.employee.findFirst({
-          where: { email: { equals: auth.email, mode: "insensitive" } },
-          select: {
-            id: true,
-            status: true,
-            timeOff: {
-              orderBy: { startDate: "desc" },
-              select: {
-                id: true,
-                startDate: true,
-                endDate: true,
-                type: true,
-                notes: true,
-                status: true,
-              },
+        where: { email: { equals: auth.email, mode: "insensitive" } },
+        select: {
+          id: true,
+          status: true,
+          timeOff: {
+            orderBy: { startDate: "desc" },
+            select: {
+              id: true,
+              startDate: true,
+              endDate: true,
+              type: true,
+              notes: true,
+              status: true,
             },
           },
-        })
+        },
+      })
     : null;
-  const timeOffRequestPanel = auth && (auth.role === "EMPLOYEE" || selfServiceEmployee) ? (
-    <EmployeeTimeOffRequest
-      employeeId={selfServiceEmployee?.id ?? null}
-      profileActive={selfServiceEmployee?.status === "ACTIVE"}
-      initialEntries={(selfServiceEmployee?.timeOff ?? []).map((entry) => ({
-        ...entry,
-        startDate: entry.startDate.toISOString(),
-        endDate: entry.endDate.toISOString(),
-      }))}
-    />
-  ) : null;
+  const timeOffRequestPanel =
+    auth && (auth.role === "EMPLOYEE" || selfServiceEmployee) ? (
+      <EmployeeTimeOffRequest
+        employeeId={selfServiceEmployee?.id ?? null}
+        profileActive={selfServiceEmployee?.status === "ACTIVE"}
+        initialEntries={(selfServiceEmployee?.timeOff ?? []).map((entry) => ({
+          ...entry,
+          startDate: entry.startDate.toISOString(),
+          endDate: entry.endDate.toISOString(),
+        }))}
+      />
+    ) : null;
   const managementReadOnly = !canManageManagementCalendar(
     auth?.role ?? "EMPLOYEE",
   );

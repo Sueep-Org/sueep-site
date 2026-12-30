@@ -392,6 +392,22 @@ export type ScheduleWorkerAssignment = {
   assignedScopeItem: string | null;
 };
 
+export function projectSpanDayKeys(startKey: string, endKey: string | null): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startKey)) return [];
+  const start = new Date(`${startKey}T00:00:00.000Z`);
+  if (Number.isNaN(start.getTime())) return [];
+
+  const effectiveEndKey = endKey && /^\d{4}-\d{2}-\d{2}$/.test(endKey) ? endKey : startKey;
+  const end = new Date(`${effectiveEndKey}T00:00:00.000Z`);
+  if (Number.isNaN(end.getTime()) || end < start) return [startKey];
+
+  const keys: string[] = [];
+  for (let cursor = start; cursor <= end; cursor = addDays(cursor, 1)) {
+    keys.push(cursor.toISOString().slice(0, 10));
+  }
+  return keys;
+}
+
 export function projectWindow(p: ScheduleProject): { start: Date; end: Date } {
   const created = new Date(p.createdAt);
   const start = p.projectDate ? new Date(p.projectDate) : startOfDay(created);
@@ -635,8 +651,11 @@ export function computeProjectSpanMarkersByDay(
     // earlier for anyone west of UTC.
     const startK = p.projectDate.slice(0, 10);
     const endK = p.projectEndDate ? p.projectEndDate.slice(0, 10) : null;
-    const occurrences: { k: string; role: "start" | "end" }[] =
-      endK && endK !== startK ? [{ k: startK, role: "start" }, { k: endK, role: "end" }] : [{ k: startK, role: "start" }];
+    const spanKeys = projectSpanDayKeys(startK, endK);
+    const occurrences: { k: string; role: "start" | "end" }[] = spanKeys.map((k) => ({
+      k,
+      role: k === startK ? "start" : k === endK ? "end" : "start",
+    }));
 
     const workDayKeySet = new Set(p.workDayKeys);
     for (const { k, role } of occurrences) {
