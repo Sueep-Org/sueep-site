@@ -152,12 +152,6 @@ export async function loadCommissionRows(): Promise<{
     }),
   ]);
 
-  // Only people ticked Eligible for commission on their profile.
-  const representatives = eligibleCommissionRepresentatives(employees.map((employee) => ({
-    id: employee.id,
-    name: `${employee.firstName} ${employee.lastName}`.trim(),
-    commissionEligible: settingFor(employee.id, todayEasternKey()).commissionEligible,
-  })));
   const employeeById = new Map(employees.map((employee) => [employee.id, employee]));
   const commissionHistoryById = new Map(employees.map((employee) => [
     employee.id,
@@ -172,6 +166,13 @@ export async function loadCommissionRows(): Promise<{
     dateKey,
     employeeById.get(employeeId)?.commissionEligible ?? false,
   );
+
+  // Only people ticked Eligible for commission on their profile.
+  const representatives = eligibleCommissionRepresentatives(employees.map((employee) => ({
+    id: employee.id,
+    name: `${employee.firstName} ${employee.lastName}`.trim(),
+    commissionEligible: settingFor(employee.id, todayEasternKey()).commissionEligible,
+  })));
   const eligibleEmployeesOn = (dateKey: string) => employees
     .filter((employee) => settingFor(employee.id, dateKey).commissionEligible)
     .map(({ id, email, firstName, lastName }) => ({ id, email, firstName, lastName }));
